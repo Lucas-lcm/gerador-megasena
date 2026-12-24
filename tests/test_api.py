@@ -1,4 +1,6 @@
 import io
+import sqlite3
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,7 +28,7 @@ def logado(http):
 def test_tudo_exige_login(http):
     abertas = {"/saude", "/auth/token"}
     rotas = [(m, p) for p, ms in http.get("/openapi.json").json()["paths"].items() for m in ms if p not in abertas]
-    assert len(rotas) == 13
+    assert len(rotas) == 20
     for metodo, caminho in rotas:
         assert http.request(metodo, caminho.replace("{id}", "1")).status_code == 401, (metodo, caminho)
         assert http.request(metodo, caminho.replace("{id}", "1"), headers={"Authorization": "Bearer falso"}).status_code == 401
@@ -157,3 +159,113 @@ def test_banco_fora_do_ar_explica_o_problema(logado, monkeypatch, url, trecho):
     monkeypatch.setattr(banco, "_motor", None)
     r = logado.get("/configuracao")
     assert r.status_code == 503 and trecho in r.json()["detail"] and "redo123" not in r.text
+
+
+SENHA = "minha-senha-nova"
+
+
+def _entrar(usuario, senha):
+    h = TestClient(api)
+    r = h.post("/auth/token", data={"username": usuario, "password": senha})
+    if r.status_code == 200:
+        h.headers["Authorization"] = "Bearer " + r.json()["access_token"]
+    return r.status_code, h
+
+
+@pytest.fixture()
+def pessoa(logado):
+    """Usuário comum que já trocou a senha temporária."""
+    r = logado.post("/usuarios", json={"usuario": f"pessoa{uuid4().hex[:8]}"}).json()
+    _, h = _entrar(r["usuario"], r["senha_temporaria"])
+    t = h.put("/conta/senha", json={"senha_atual": r["senha_temporaria"], "senha_nova": SENHA}).json()
+    h.headers["Authorization"] = "Bearer " + t["access_token"]
+    h.id, h.nome = r["id"], r["usuario"]
+    return h
+
+
+def test_primeiro_acesso_obriga_a_trocar_a_senha(logado):
+    r = logado.post("/usuarios", json={"usuario": " Antonio.G "})
+    assert r.status_code == 201 and r.json()["usuario"] == "antonio.g" and "senha_hash" not in r.text
+    temporaria = r.json()["senha_temporaria"]
+    assert logado.post("/usuarios", json={"usuario": "ANTONIO.G"}).status_code == 409
+    assert logado.post("/usuarios", json={"usuario": "com espaço"}).status_code == 422
+    codigo, h = _entrar("Antonio.G", temporaria)
+    assert codigo == 200 and h.get("/conta").json()["trocar_senha"] is True
+    assert h.get("/apostas").status_code == 403 and h.post("/apostas", json={}).status_code == 403
+    assert h.put("/conta/senha", json={"senha_atual": "errada", "senha_nova": SENHA}).status_code == 422
+    assert h.put("/conta/senha", json={"senha_atual": temporaria, "senha_nova": "curta"}).status_code == 422
+    r = h.put("/conta/senha", json={"senha_atual": temporaria, "senha_nova": SENHA})
+    assert r.status_code == 200 and h.get("/conta").status_code == 401  # a sessão antiga caiu
+    h.headers["Authorization"] = "Bearer " + r.json()["access_token"]
+    assert h.get("/apostas").json() == []
+    assert _entrar("antonio.g", temporaria)[0] == 401 and _entrar("antonio.g", SENHA)[0] == 200
+
+
+def test_cada_um_ve_so_o_que_e_seu(logado, pessoa):
+    minha = logado.post("/apostas", json={"config": {"jogos_de_7": 1}}).json()["id"]
+    dela = pessoa.post("/apostas", json={"config": {"jogos_de_7": 2}}).json()["id"]
+    assert [a["id"] for a in pessoa.get("/apostas").json()] == [dela]
+    assert dela not in [a["id"] for a in logado.get("/apostas").json()]
+    for h, id in ((pessoa, minha), (logado, dela)):  # nem o administrador vê a dos outros
+        assert h.get(f"/apostas/{id}").status_code == h.patch(f"/apostas/{id}", json={"nome": "x"}).status_code == h.delete(f"/apostas/{id}").status_code == 404
+    padrao = logado.get("/configuracao").json()
+    assert pessoa.put("/configuracao", json={**padrao, "jogos_de_7": 3}).status_code == 200
+    assert logado.get("/configuracao").json() == padrao and pessoa.get("/configuracao").json()["jogos_de_7"] == 3
+
+
+def test_so_administrador_gerencia(logado, pessoa):
+    assert pessoa.get("/usuarios").status_code == pessoa.post("/usuarios", json={"usuario": "outro"}).status_code == 403
+    assert pessoa.patch(f"/usuarios/{pessoa.id}", json={"admin": True}).status_code == 403
+    assert pessoa.post(f"/usuarios/{pessoa.id}/senha").status_code == pessoa.delete(f"/usuarios/{pessoa.id}").status_code == 403
+    assert pessoa.put("/sorteios", files={"planilha": ("x.xlsx", b"x")}).status_code == 403
+    assert pessoa.get("/sorteios").status_code == 200
+    assert logado.patch(f"/usuarios/{pessoa.id}", json={"admin": True}).json()["admin"] is True
+    assert pessoa.get("/usuarios").status_code == 200  # vale na hora, sem entrar de novo
+    principal = next(u for u in pessoa.get("/usuarios").json() if u["principal"])
+    for id in (principal["id"], pessoa.id):  # ninguém mexe no principal nem em si mesmo
+        assert pessoa.patch(f"/usuarios/{id}", json={"ativo": False}).status_code == pessoa.post(f"/usuarios/{id}/senha").status_code == pessoa.delete(f"/usuarios/{id}").status_code == 409
+    assert logado.put("/conta/senha", json={"senha_atual": "senha-de-teste", "senha_nova": SENHA}).status_code == 409
+
+
+def test_desativar_nova_senha_e_apagar(logado, pessoa):
+    logado.patch(f"/usuarios/{pessoa.id}", json={"ativo": False})
+    assert pessoa.get("/conta").status_code == 401 and _entrar(pessoa.nome, SENHA)[0] == 401
+    logado.patch(f"/usuarios/{pessoa.id}", json={"ativo": True})
+    codigo, h = _entrar(pessoa.nome, SENHA)
+    assert codigo == 200
+    h.post("/apostas", json={"config": {"jogos_de_7": 1}})
+    r = logado.post(f"/usuarios/{pessoa.id}/senha").json()
+    assert h.get("/conta").status_code == 401 and _entrar(pessoa.nome, SENHA)[0] == 401
+    _, h = _entrar(pessoa.nome, r["senha_temporaria"])
+    assert h.get("/conta").json()["trocar_senha"] is True
+    assert logado.delete(f"/usuarios/{pessoa.id}").status_code == 409  # tem aposta salva
+    vazio = logado.post("/usuarios", json={"usuario": f"vazio{uuid4().hex[:8]}"}).json()
+    assert logado.delete(f"/usuarios/{vazio['id']}").status_code == 204
+    assert _entrar(vazio["usuario"], vazio["senha_temporaria"])[0] == 401
+
+
+def test_bloqueio_e_por_usuario(logado, pessoa):
+    for _ in range(5):
+        assert _entrar(pessoa.nome, "errada")[0] == 401
+    assert _entrar(pessoa.nome, SENHA)[0] == 429 and _entrar("teste", "senha-de-teste")[0] == 200
+
+
+def test_migra_banco_do_login_unico(tmp_path, monkeypatch):
+    arquivo = tmp_path / "antigo.db"
+    with sqlite3.connect(arquivo) as c:
+        c.executescript("""
+            create table apostas (id integer primary key, nome varchar(80) not null, observacao text not null, registrada boolean not null, config json not null,
+                                  jogos json not null, resumo json not null, criado_em datetime not null, atualizado_em datetime not null);
+            create table preferencias (id integer primary key, config json not null, atualizado_em datetime not null);
+            insert into apostas values (7, 'antiga', '', 0, '{}', '[[1,2,3,4,5,6]]', '{}', '2026-12-23 10:00:00', '2026-12-23 11:00:00');
+            insert into preferencias values (1, '{"jogos_de_7": 9}', '2026-12-23 10:00:00');
+        """)
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{arquivo}")
+    for _ in range(2):  # abrir de novo não muda nada
+        monkeypatch.setattr(banco, "_motor", None)
+        banco.esquecer_base()
+        _, h = _entrar("teste", "senha-de-teste")
+        a = h.get("/apostas").json()
+        assert [x["nome"] for x in a] == ["antiga"] and a[0]["atualizado_em"].startswith("2026-12-23T11:00")
+        assert h.get("/configuracao").json()["jogos_de_7"] == 9 and len(h.get("/usuarios").json()) == 1
+    banco.esquecer_base()

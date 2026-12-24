@@ -7,7 +7,7 @@ import threading
 from collections.abc import Iterator
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, create_engine, delete, func, insert, select, text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, create_engine, delete, func, insert, inspect, select, text, update
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -27,9 +27,23 @@ class Tabela(DeclarativeBase):
     pass
 
 
+class Usuario(Tabela):
+    __tablename__ = "usuarios"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    usuario: Mapped[str] = mapped_column(String(60), unique=True)
+    # vazio só no administrador principal: a senha dele fica nos Secrets, para ninguém perder o acesso ao app
+    senha_hash: Mapped[str | None] = mapped_column(String(200))
+    principal: Mapped[bool] = mapped_column(Boolean, default=False)
+    admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    ativo: Mapped[bool] = mapped_column(Boolean, default=True)
+    trocar_senha: Mapped[bool] = mapped_column(Boolean, default=False)
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_agora)
+
+
 class Aposta(Tabela):
     __tablename__ = "apostas"
     id: Mapped[int] = mapped_column(primary_key=True)
+    usuario_id: Mapped[int | None] = mapped_column(ForeignKey("usuarios.id"))
     nome: Mapped[str] = mapped_column(String(80))
     observacao: Mapped[str] = mapped_column(Text, default="")
     registrada: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -41,7 +55,7 @@ class Aposta(Tabela):
 
 
 class Preferencia(Tabela):
-    """Configuração salva na tela Configurar (uma linha só, pois o acesso é único)."""
+    """Configuração salva na tela Configurar. O id é o do usuário: uma linha para cada um."""
 
     __tablename__ = "preferencias"
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
@@ -132,17 +146,35 @@ def gravar_sorteios(s: Session, linhas: list[dict]) -> None:
     s.execute(insert(Sorteio), linhas)
 
 
+def _migrar(s: Session) -> None:
+    """Traz bancos da versão de login único: cria o administrador principal e dá a ele o que já existia."""
+    if "usuario_id" not in {c["name"] for c in inspect(s.connection()).get_columns("apostas")}:
+        s.execute(text("alter table apostas add column usuario_id integer references usuarios(id)"))
+    nome = ajuste("USUARIO").strip().lower()
+    principal = s.scalar(select(Usuario).where(Usuario.principal))
+    if (principal is None or principal.usuario != nome) and s.scalar(select(Usuario).where(Usuario.usuario == nome)):
+        raise AjusteAusente(f"O USUARIO dos Secrets ({nome}) já é de outra pessoa cadastrada. Escolha outro nome para o administrador principal.")
+    if principal is None:
+        principal = Usuario(usuario=nome, principal=True, admin=True, ativo=True, trocar_senha=False)
+        s.add(principal)
+        s.flush()
+        s.execute(update(Preferencia).where(Preferencia.id == 1).values(id=principal.id))
+    principal.usuario = nome
+    s.execute(update(Aposta).where(Aposta.usuario_id.is_(None)).values(usuario_id=principal.id, atualizado_em=Aposta.atualizado_em))
+
+
 def motor():
     """Abre o banco no primeiro uso, cria as tabelas e carrega os sorteios do projeto."""
     global _motor
     with _trava:
         if _motor is None:
             m = _abrir()
-            Tabela.metadata.create_all(m)
             linhas = ler_csv(CSV)
-            with Session(m) as s, s.begin():
+            with Session(m) as s, s.begin():  # tudo ou nada: se algo falhar, o banco fica como estava
+                Tabela.metadata.create_all(s.connection())
                 if m.dialect.name == "postgresql":
                     _proteger(s)
+                _migrar(s)
                 if ultimo_concurso(s) < linhas[-1]["concurso"]:
                     gravar_sorteios(s, linhas)
             _motor = m
@@ -173,6 +205,6 @@ if __name__ == "__main__":
     print("Banco:", "SQLite local (sem DATABASE_URL)" if usa_sqlite() else "Postgres")
     try:
         with Session(motor()) as s:
-            print(f"Conexão certa. Sorteios até o concurso {ultimo_concurso(s)}; apostas salvas: {s.scalar(select(func.count(Aposta.id)))}.")
+            print(f"Conexão certa. Sorteios até o concurso {ultimo_concurso(s)}; usuários: {s.scalar(select(func.count(Usuario.id)))}; apostas salvas: {s.scalar(select(func.count(Aposta.id)))}.")
     except (SQLAlchemyError, AjusteAusente) as e:
         raise SystemExit(f"Falhou: {explicar(e) if isinstance(e, SQLAlchemyError) else e}")

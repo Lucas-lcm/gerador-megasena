@@ -66,8 +66,40 @@ def tela_login() -> None:
     elif enviou:
         if r := pedir("POST", "/auth/token", data={"username": usuario, "password": senha}):
             st.session_state["token"] = r["access_token"]
-            st.session_state["usuario"] = usuario
-            st.rerun()
+            if conta := pedir("GET", "/conta"):
+                st.session_state["conta"] = conta
+                st.rerun()
+
+
+def formulario_de_senha(rotulo_atual: str) -> bool:
+    """Troca a própria senha. Devolve True quando deu certo."""
+    with st.form("trocar_senha", clear_on_submit=False):
+        atual = st.text_input(rotulo_atual, type="password", autocomplete="current-password")
+        nova = st.text_input("Nova senha", type="password", autocomplete="new-password", help="Pelo menos 10 caracteres.")
+        repete = st.text_input("Repita a nova senha", type="password", autocomplete="new-password")
+        enviou = st.form_submit_button("Trocar senha", type="primary")
+    if not enviou:
+        return False
+    if not (atual and nova and repete):
+        st.error("Preencha os três campos.")
+    elif len(nova) < 10:
+        st.error("A nova senha precisa ter pelo menos 10 caracteres.")
+    elif nova != repete:
+        st.error("As duas senhas novas não são iguais.")
+    elif r := pedir("PUT", "/conta/senha", json={"senha_atual": atual, "senha_nova": nova}):
+        st.session_state["token"] = r["access_token"]
+        st.session_state["conta"]["trocar_senha"] = False
+        return True
+    return False
+
+
+def tela_primeiro_acesso() -> None:
+    st.title("Escolha sua senha")
+    st.write(f"Olá, **{st.session_state['conta']['usuario']}**. Você entrou com uma senha temporária. Troque por uma só sua para continuar.")
+    if formulario_de_senha("Senha temporária"):
+        st.rerun()
+    if st.button("Sair", icon=":material/logout:"):
+        sair()
 
 
 # ---------------------------------------------------------------- partes comuns
@@ -416,6 +448,9 @@ def pagina_sorteios() -> None:
         st.write(f"A base vai até o concurso **{u['concurso']}**, de {u['data']}.")
         st.dataframe(pd.DataFrame({"Concurso": [str(x["concurso"]) for x in r["ultimos"]], "Data": [x["data"] for x in r["ultimos"]],
                                    "Dezenas": ["  ".join(f"{d:02d}" for d in x["dezenas"]) for x in r["ultimos"]]}), hide_index=True, width="stretch")
+    if not st.session_state["conta"]["admin"]:
+        st.caption("Só administradores atualizam a base, porque ela vale para todos.")
+        return
     st.subheader("Atualizar")
     st.write("Baixe a planilha de resultados da Mega-Sena no site da Caixa e envie aqui. Se ela tiver algum problema, a base atual continua valendo.")
     arquivo = st.file_uploader("Planilha da Caixa (.xlsx)", type="xlsx")
@@ -448,23 +483,123 @@ def pagina_teste() -> None:
                    "A quantidade de acertos deve ficar parecida; o que muda é o valor do prêmio.")
 
 
-if not st.session_state.get("token"):
+def pagina_conta() -> None:
+    conta = st.session_state["conta"]
+    st.title("Minha conta")
+    st.write(f"Usuário: **{conta['usuario']}**" + (" (administrador)" if conta["admin"] else ""))
+    if conta["principal"]:
+        st.info("Este é o administrador principal. A senha dele fica nos Secrets do app: para trocar, rode `python criar_acesso.py` e copie o novo `secrets.toml` para o Streamlit.")
+        return
+    st.subheader("Trocar senha")
+    if formulario_de_senha("Senha atual"):
+        st.success("Senha trocada. As outras sessões abertas foram encerradas.")
+
+
+@st.dialog("Apagar usuário")
+def confirmar_apagar_usuario(u: dict) -> None:
+    st.write(f"Apagar **{u['usuario']}**? Não dá para desfazer.")
+    x, y = st.columns(2)
+    if x.button("Apagar", type="primary", width="stretch"):
+        if tentar("DELETE", f"/usuarios/{u['id']}"):
+            st.session_state["usuarios_ok"] = f"{u['usuario']} foi apagado."
+            st.rerun()
+    if y.button("Cancelar", width="stretch"):
+        st.rerun()
+
+
+def tentar(metodo: str, caminho: str, **kw) -> bool:
+    """Para chamadas sem resposta: diz se deu certo e mostra o erro se não deu."""
+    try:
+        chamar(metodo, caminho, **kw)
+        return True
+    except SessaoExpirada as e:
+        sair(str(e))
+    except ErroApi as e:
+        st.error(str(e))
+    return False
+
+
+def pagina_usuarios() -> None:
+    st.title("Usuários")
+    if aviso := st.session_state.pop("usuarios_ok", ""):
+        st.success(aviso)
+    if novo := st.session_state.get("senha_nova"):
+        with st.container(border=True):
+            st.markdown(f"**Senha temporária de {novo['usuario']}**")
+            st.code(novo["senha_temporaria"], language=None)
+            st.caption("Copie e envie para a pessoa: ela não aparece de novo. No primeiro acesso, o app pede uma senha nova.")
+            if st.button("Já copiei"):
+                del st.session_state["senha_nova"]
+                st.rerun()
+
+    st.subheader("Novo usuário")
+    with st.form("novo_usuario", clear_on_submit=True):
+        nome = st.text_input("Usuário", max_chars=60, help="Letras sem acento, números, ponto, hífen, _ ou @. Pode ser o e-mail.")
+        admin = st.checkbox("Administrador", help="Pode criar e alterar usuários e atualizar os sorteios.")
+        criou = st.form_submit_button("Criar usuário", type="primary")
+    if criou and not nome.strip():
+        st.error("Preencha o nome do usuário.")
+    elif criou:
+        if r := pedir("POST", "/usuarios", json={"usuario": nome, "admin": admin}):
+            st.session_state["senha_nova"] = r
+            st.session_state["usuarios_ok"] = f"Usuário {r['usuario']} criado."
+            st.rerun()
+
+    lista = pedir("GET", "/usuarios")
+    if lista is None:
+        return
+    st.subheader(f"Cadastrados ({len(lista)})")
+    eu = st.session_state["conta"]["id"]
+    for u in lista:
+        with st.container(border=True):
+            a, b = st.columns([4, 1], vertical_alignment="center")
+            selos = [":blue-badge[Principal]"] if u["principal"] else [":blue-badge[Administrador]"] if u["admin"] else []
+            selos += [] if u["ativo"] else [":gray-badge[Desativado]"]
+            selos += [":orange-badge[Ainda não trocou a senha]"] if u["trocar_senha"] and u["ativo"] else []
+            a.markdown(f"**{u['usuario']}** {' '.join(selos)}")
+            a.caption(f"{u['apostas']} {'aposta salva' if u['apostas'] == 1 else 'apostas salvas'}. Criado em {quando(u['criado_em'])}.")
+            if u["principal"] or u["id"] == eu:
+                continue
+            with b.popover("Alterar", width="stretch"):
+                if st.button("Desativar acesso" if u["ativo"] else "Reativar acesso", key=f"ativo{u['id']}", width="stretch"):
+                    if pedir("PATCH", f"/usuarios/{u['id']}", json={"ativo": not u["ativo"]}):
+                        st.session_state["usuarios_ok"] = f"Acesso de {u['usuario']} {'desativado' if u['ativo'] else 'reativado'}."
+                        st.rerun()
+                if st.button("Tirar de administrador" if u["admin"] else "Tornar administrador", key=f"admin{u['id']}", width="stretch"):
+                    if pedir("PATCH", f"/usuarios/{u['id']}", json={"admin": not u["admin"]}):
+                        st.session_state["usuarios_ok"] = f"{u['usuario']} {'não é mais' if u['admin'] else 'agora é'} administrador."
+                        st.rerun()
+                if st.button("Gerar nova senha", key=f"senha{u['id']}", width="stretch", help="Para quem esqueceu a senha. A atual deixa de valer."):
+                    if r := pedir("POST", f"/usuarios/{u['id']}/senha"):
+                        st.session_state["senha_nova"] = r
+                        st.rerun()
+                if st.button("Apagar", key=f"apagar{u['id']}", width="stretch", disabled=u["apostas"] > 0, help="Quem tem apostas salvas não pode ser apagado; desative o acesso." if u["apostas"] else None):
+                    confirmar_apagar_usuario(u)
+
+
+if not (st.session_state.get("token") and st.session_state.get("conta")):
     tela_login()
+elif st.session_state["conta"]["trocar_senha"]:
+    tela_primeiro_acesso()
 else:
     PAGINA_SUGERIR = st.Page(pagina_sugerir, title="Sugerir divisão", icon=":material/lightbulb:", url_path="sugerir", default=True)
     PAGINA_APOSTAS = st.Page(pagina_apostas, title="Minhas apostas", icon=":material/receipt_long:", url_path="apostas")
     PAGINA_CONFIGURAR = st.Page(pagina_configurar, title="Configurar jogos", icon=":material/tune:", url_path="configurar")
     PAGINA_GERAR = st.Page(pagina_gerar, title="Gerar jogos", icon=":material/casino:", url_path="gerar")
-    pagina = st.navigation([
+    paginas = [
         PAGINA_SUGERIR,
         PAGINA_CONFIGURAR,
         PAGINA_GERAR,
         PAGINA_APOSTAS,
         st.Page(pagina_sorteios, title="Sorteios", icon=":material/table_rows:", url_path="sorteios"),
         st.Page(pagina_teste, title="Testar o método", icon=":material/science:", url_path="teste"),
-    ])
+        st.Page(pagina_conta, title="Minha conta", icon=":material/person:", url_path="conta"),
+    ]
+    if st.session_state["conta"]["admin"]:
+        paginas.append(st.Page(pagina_usuarios, title="Usuários", icon=":material/group:", url_path="usuarios"))
+    pagina = st.navigation(paginas)
     with st.sidebar:
-        st.caption(f"Conectado como {st.session_state['usuario']}")
+        st.caption(f"Conectado como {st.session_state['conta']['usuario']}")
         if st.button("Sair", icon=":material/logout:", width="stretch"):
             sair()
     pagina.run()

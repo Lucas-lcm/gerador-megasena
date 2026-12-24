@@ -1,7 +1,8 @@
+import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from nucleo.config import Config
 
@@ -92,3 +93,48 @@ class Recomendacao(BaseModel):
     origem_dos_premios: str
     tamanhos_sem_jogos: list[int] = Field(description="Tamanhos que os filtros salvos inviabilizam")
     opcoes: list[Opcao]
+
+
+class Conta(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    usuario: str
+    admin: bool
+    principal: bool
+    trocar_senha: bool
+
+
+class NovaSenha(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    senha_atual: str = Field(max_length=200)
+    senha_nova: str = Field(min_length=10, max_length=200)
+
+
+class NovoUsuario(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    usuario: str
+    admin: bool = False
+
+    @field_validator("usuario")
+    @classmethod
+    def _nome(cls, v: str) -> str:
+        v = v.strip().lower()
+        if not re.fullmatch(r"[a-z0-9._@-]{3,60}", v):
+            raise ValueError("O usuário deve ter de 3 a 60 caracteres: letras sem acento, números, ponto, hífen, _ ou @.")
+        return v
+
+
+class EdicaoUsuario(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    admin: bool | None = None
+    ativo: bool | None = None
+
+
+class UsuarioSaida(Conta):
+    ativo: bool
+    criado_em: datetime
+    apostas: int = 0
+
+
+class UsuarioComSenha(UsuarioSaida):
+    senha_temporaria: str = Field(description="Aparece só nesta resposta; a pessoa troca no primeiro acesso")

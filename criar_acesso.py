@@ -1,4 +1,7 @@
-"""Cria ou troca o usuário e a senha. Uso: python criar_acesso.py"""
+"""Cria ou troca o administrador principal. Uso: python criar_acesso.py
+
+As outras pessoas são criadas dentro do app, na tela Usuários.
+"""
 
 import getpass
 import re

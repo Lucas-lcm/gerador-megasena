@@ -1,6 +1,6 @@
 # Gerador de jogos da Mega-Sena
 
-Versão em Python do gerador: API em FastAPI, tela em Streamlit e um login único para os dois.
+Versão em Python do gerador: API em FastAPI, tela em Streamlit e o mesmo login para os dois.
 
 O gerador não aumenta a chance de acertar. Ele evita dezenas muito apostadas, para o prêmio tender a ser dividido com menos gente.
 
@@ -13,16 +13,26 @@ front/cliente.py     chamadas HTTP com token
 api/                 FastAPI: rotas, login, banco
 nucleo/              regras, popularidade, geração e teste
 dados/sorteios.csv   concursos 1 a 3099 (15/12/2026)
-criar_acesso.py      cria ou troca usuário e senha
+criar_acesso.py      cria ou troca o administrador principal
 tests/               testes automáticos
 ```
 
 ## Telas
 
 1. **Sugerir divisão:** informe o orçamento, o concurso (Mega da Virada ou Mega-Sena comum) e quantos jogos aceita registrar. A ferramenta compara as divisões entre jogos de 6 a 10 dezenas e mostra a recomendada e as alternativas. Ao aprovar, gera e salva os jogos com os filtros salvos.
-2. **Configurar jogos:** dezenas por jogo (6 a 10, dá para misturar), quantos jogos de cada, orçamento e cada filtro com botão de ligar. Fica salvo no banco e vale para todos que usam o login.
+2. **Configurar jogos:** dezenas por jogo (6 a 10, dá para misturar), quantos jogos de cada, orçamento e cada filtro com botão de ligar. Fica salvo no banco, separado por usuário.
 3. **Gerar jogos:** gera com a configuração salva.
 4. **Minhas apostas**, **Sorteios** e **Testar o método** (também usa a configuração salva).
+5. **Minha conta:** troca da própria senha.
+6. **Usuários** (só administradores): cria pessoas, desativa o acesso, gera nova senha e define outros administradores.
+
+### Usuários
+
+- O **administrador principal** é o `USUARIO` dos Secrets. A senha dele só muda com `python criar_acesso.py`, então ninguém fica trancado para fora.
+- Quem é criado recebe uma senha temporária, mostrada uma única vez, e escolhe a própria no primeiro acesso.
+- Cada pessoa vê só as próprias apostas e filtros; nem o administrador vê as dos outros. Os sorteios são os mesmos para todos, e só administradores atualizam.
+- Quem tem apostas salvas não pode ser apagado, só desativado.
+- Bancos da versão de login único são atualizados sozinhos na primeira abertura: o que já existia fica com o administrador principal.
 
 ### Como a sugestão é escolhida
 
@@ -55,7 +65,7 @@ streamlit run app.py
 - Tela: http://localhost:8501
 - Documentação da API: http://localhost:8501/api/docs (botão **Authorize**, mesmo usuário e senha)
 
-O acesso inicial está em `ACESSO-INICIAL.txt`. Para trocar, rode `python criar_acesso.py`.
+O acesso inicial está em `ACESSO-INICIAL.txt`. Ele é o administrador principal; para trocar, rode `python criar_acesso.py`.
 
 ## Colocar no Streamlit Community Cloud
 
@@ -83,6 +93,11 @@ Se o app não abrir com `app.py`, troque o Main file path para `streamlit_app.py
 | Método | Rota | O que faz |
 |---|---|---|
 | POST | `/auth/token` | Troca usuário e senha por um token de 8 horas |
+| GET | `/conta` | Mostra quem está conectado |
+| PUT | `/conta/senha` | Troca a própria senha |
+| GET / POST | `/usuarios` | Lista ou cria pessoas (administrador) |
+| PATCH / DELETE | `/usuarios/{id}` | Altera ou apaga (administrador) |
+| POST | `/usuarios/{id}/senha` | Gera nova senha temporária (administrador) |
 | GET / PUT / DELETE | `/configuracao` | Mostra, salva ou restaura a configuração |
 | POST | `/configuracao/previa` | Diz quantos jogos passam nos filtros, sem gerar |
 | POST | `/recomendacao` | Sugere como dividir um orçamento, sem gerar nem salvar |
@@ -91,7 +106,7 @@ Se o app não abrir com `app.py`, troque o Main file path para `streamlit_app.py
 | GET | `/apostas/{id}` | Mostra uma aposta com os jogos |
 | PATCH | `/apostas/{id}` | Muda nome, observação e "já registrada" |
 | DELETE | `/apostas/{id}` | Apaga |
-| GET / PUT | `/sorteios` | Mostra ou atualiza a base com a planilha da Caixa |
+| GET / PUT | `/sorteios` | Mostra ou atualiza a base com a planilha da Caixa (atualizar: administrador) |
 | POST | `/testes` | Compara o método com jogos ao acaso |
 | GET | `/saude` | Diz se a API está no ar (única rota aberta, além do login) |
 
@@ -117,9 +132,9 @@ Coloque nela `USUARIO`, `SENHA_HASH`, `CHAVE_TOKEN` e `DATABASE_URL` como variá
 
 ## Segurança
 
-- A senha não é guardada, só o hash (scrypt).
-- Cinco erros de login bloqueiam novas tentativas por um minuto, para todos.
-- Trocar a senha encerra as sessões abertas.
+- As senhas não são guardadas, só o hash (scrypt).
+- Cinco erros de senha bloqueiam aquele usuário por um minuto.
+- Trocar a senha ou desativar o acesso encerra as sessões abertas da pessoa.
 - Recarregar a página pede o login de novo.
 
 ## Testes
