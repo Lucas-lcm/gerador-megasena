@@ -4,6 +4,7 @@ Sozinha:       uvicorn api.main:api
 Com o front:   streamlit run app.py   (a API responde em /api)
 """
 
+import logging
 import threading
 from datetime import datetime
 from typing import Annotated
@@ -13,6 +14,7 @@ from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Req
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from nucleo import ErroGerador
@@ -44,6 +46,12 @@ def _erro_gerador(_: Request, e: ErroGerador):
 @api.exception_handler(AjusteAusente)
 def _erro_ajuste(_: Request, e: AjusteAusente):
     return JSONResponse({"detail": str(e)}, status_code=503)
+
+
+@api.exception_handler(SQLAlchemyError)
+def _erro_banco(_: Request, e: SQLAlchemyError):
+    logging.getLogger("uvicorn.error").error("Falha no banco: %s", type(e).__name__, exc_info=e)
+    return JSONResponse({"detail": banco.explicar(e)}, status_code=503)
 
 
 @api.get("/saude", tags=["sistema"])

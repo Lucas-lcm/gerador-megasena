@@ -1,15 +1,20 @@
-"""Banco de dados: SQLite no computador, Postgres na nuvem (basta definir DATABASE_URL)."""
+"""Banco de dados: SQLite no computador, Postgres na nuvem (basta definir DATABASE_URL).
+
+Para conferir a conexão:  python -m api.banco
+"""
 
 import threading
 from collections.abc import Iterator
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, create_engine, delete, func, insert, select
+from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, create_engine, delete, func, insert, select, text
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from nucleo.sorteios import COLUNAS, Base, ler_csv, montar_base
 
-from .ajustes import RAIZ, ajuste
+from .ajustes import RAIZ, AjusteAusente, ajuste
 
 CSV = RAIZ / "dados" / "sorteios.csv"
 
@@ -70,14 +75,52 @@ def usa_sqlite() -> bool:
     return not ajuste("DATABASE_URL", "")
 
 
-def _endereco() -> str:
-    url = ajuste("DATABASE_URL", "")
+def _endereco() -> URL:
+    url = ajuste("DATABASE_URL", "").strip()
     if not url:
-        return f"sqlite:///{(RAIZ / 'dados' / 'gerador.db').as_posix()}"
+        return make_url(f"sqlite:///{(RAIZ / 'dados' / 'gerador.db').as_posix()}")
     for prefixo in ("postgres://", "postgresql://"):
         if url.startswith(prefixo):
-            return "postgresql+psycopg://" + url[len(prefixo):]
-    return url
+            url = "postgresql+psycopg://" + url[len(prefixo):]
+    try:
+        return make_url(url)
+    except (ArgumentError, ValueError):
+        raise AjusteAusente("A DATABASE_URL está em formato inválido. Se a senha do banco tiver @, #, / ou %, troque por uma só com letras e números.") from None
+
+
+def _abrir():
+    url = _endereco()
+    if not url.drivername.startswith("postgresql"):
+        return create_engine(url)
+    opcoes = {"connect_timeout": 10, "prepare_threshold": None}  # sem prepared statements: os poolers não aceitam
+    if (url.host or "").endswith((".supabase.co", ".supabase.com")) and "sslmode" not in url.query:
+        opcoes["sslmode"] = "require"
+    return create_engine(url, pool_pre_ping=True, pool_size=3, max_overflow=2, connect_args=opcoes)
+
+
+def explicar(erro: Exception) -> str:
+    """Traduz a falha de conexão para o que precisa ser feito, sem expor a senha."""
+    t = str(erro).lower()
+    try:
+        host = _endereco().host or ""
+    except AjusteAusente as e:
+        return str(e)
+    if "password authentication failed" in t:
+        return "O banco recusou a senha. Confira a senha na DATABASE_URL."
+    if "tenant" in t and "not found" in t:
+        return "O Supabase não reconheceu o projeto. No pooler, o usuário é postgres.<código do projeto>; copie o endereço inteiro em Connect > Session pooler."
+    if host.startswith("db.") and host.endswith(".supabase.co"):
+        return ("Não consegui conectar ao Supabase. A DATABASE_URL usa a conexão direta (db.….supabase.co), que só funciona em redes com IPv6. "
+                "No painel do Supabase, abra Connect > Session pooler e use aquele endereço.")
+    return "Não consegui usar o banco de dados. Confira a DATABASE_URL e se o banco está ativo."
+
+
+def _proteger(s: Session) -> None:
+    """Fecha as tabelas para a API pública do Supabase; este app entra como dono e não é afetado."""
+    abertas = s.scalars(text("select relname from pg_class where relnamespace = current_schema()::regnamespace and relkind = 'r' and not relrowsecurity")).all()
+    for nome in Tabela.metadata.tables:
+        if nome in abertas:
+            s.execute(text(f'alter table "{nome}" enable row level security'))
 
 
 def ultimo_concurso(s: Session) -> int:
@@ -94,10 +137,12 @@ def motor():
     global _motor
     with _trava:
         if _motor is None:
-            m = create_engine(_endereco(), pool_pre_ping=True)
+            m = _abrir()
             Tabela.metadata.create_all(m)
             linhas = ler_csv(CSV)
             with Session(m) as s, s.begin():
+                if m.dialect.name == "postgresql":
+                    _proteger(s)
                 if ultimo_concurso(s) < linhas[-1]["concurso"]:
                     gravar_sorteios(s, linhas)
             _motor = m
@@ -122,3 +167,12 @@ def base_atual(s: Session) -> Base:
 def esquecer_base() -> None:
     global _base
     _base = None
+
+
+if __name__ == "__main__":
+    print("Banco:", "SQLite local (sem DATABASE_URL)" if usa_sqlite() else "Postgres")
+    try:
+        with Session(motor()) as s:
+            print(f"Conexão certa. Sorteios até o concurso {ultimo_concurso(s)}; apostas salvas: {s.scalar(select(func.count(Aposta.id)))}.")
+    except (SQLAlchemyError, AjusteAusente) as e:
+        raise SystemExit(f"Falhou: {explicar(e) if isinstance(e, SQLAlchemyError) else e}")

@@ -68,6 +68,12 @@ O acesso inicial está em `ACESSO-INICIAL.txt`. Para trocar, rode `python criar_
    DATABASE_URL = "postgresql://usuario:senha@servidor/banco?sslmode=require"
    ```
 
+   **No Supabase, use o endereço do Session pooler** (botão **Connect** > **Session pooler**), algo como
+   `postgresql://postgres.CODIGO:SENHA@aws-0-REGIAO.pooler.supabase.com:5432/postgres`.
+   A conexão direta (`db.CODIGO.supabase.co`) exige IPv6 e não funciona no Streamlit Cloud.
+
+   Para testar no computador antes de publicar: `python -m api.banco`.
+
    As tabelas são criadas sozinhas. **Sem isso, as apostas ficam em um arquivo que some quando o app reinicia.**
 
 Se o app não abrir com `app.py`, troque o Main file path para `streamlit_app.py`. As telas são as mesmas; a API continua por trás, mas sem endereço próprio.

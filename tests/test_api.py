@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from api import seguranca
+from api import banco, seguranca
 from api.banco import CSV
 from api.main import api
 from nucleo.sorteios import ler_csv
@@ -145,3 +145,15 @@ def test_recomendacao_respeita_os_filtros(logado):
     r = logado.post("/recomendacao", json={"orcamento": 1200}).json()
     logado.delete("/configuracao")
     assert r["tamanhos_sem_jogos"] == [7, 8, 9, 10] and r["opcoes"][0]["lotes"] == {"6": 200}
+
+
+@pytest.mark.parametrize("url, trecho", [
+    ("postgresql://postgres:segredo123@db.abcdefghijklmnopqrst.supabase.co:5432/postgres", "Session pooler"),
+    ("postgresql://u:segredo123@127.0.0.1:1/x", "banco de dados"),
+    ("postgresql://u:segredo123@servidor:porta/x", "formato inválido"),
+])
+def test_banco_fora_do_ar_explica_o_problema(logado, monkeypatch, url, trecho):
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setattr(banco, "_motor", None)
+    r = logado.get("/configuracao")
+    assert r.status_code == 503 and trecho in r.json()["detail"] and "redo123" not in r.text
