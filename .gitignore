@@ -1,0 +1,6 @@
+.streamlit/secrets.toml
+ACESSO-INICIAL.txt
+dados/gerador.db*
+.venv/
+__pycache__/
+.pytest_cache/
