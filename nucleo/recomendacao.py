@@ -9,12 +9,12 @@ import numpy as np
 from . import ErroGerador
 from .config import LIMITES, PRECOS, Config
 from .gerador import Regras, iguais, previa, sortear
-from .sorteios import Base, mascaras
+from .sorteios import Base, correcao_da_virada, mascaras
 
 TOTAL = comb(60, 6)
 SENA = 1e12  # só precisa ser maior que qualquer orçamento
 PARTE_DA_FREQUENCIA = 0.6  # o equilíbrio aceita perder até 40% da chance de prêmio
-CONCURSOS_RECENTES = 100
+CONCURSOS_RECENTES = 30
 
 
 @dataclass(frozen=True)
@@ -25,12 +25,18 @@ class Premios:
 
 
 def premios_estimados(base: Base, concurso: str) -> Premios:
-    """Virada: valores da última edição. Comum: mediana dos concursos recentes."""
+    """Virada: valores da última edição, corrigidos se a regra mudou. Comum: mediana dos concursos recentes, pela divisão de prêmios atual."""
     if concurso == "virada":
         i = int(np.flatnonzero(base.virada)[-1])
-        return Premios(float(base.rateio4[i]), float(base.rateio5[i]), f"última Mega da Virada (concurso {i + 1})")
-    r4, r5 = base.rateio4[~base.virada][-CONCURSOS_RECENTES:], base.rateio5[~base.virada][-CONCURSOS_RECENTES:]
-    return Premios(float(np.median(r4[r4 > 0])), float(np.median(r5[r5 > 0])), f"mediana dos últimos {CONCURSOS_RECENTES} concursos comuns")
+        fator = correcao_da_virada(base)
+        return Premios(float(base.rateio4[i] * fator), float(base.rateio5[i] * fator), f"última Mega da Virada (concurso {i + 1})" + ("" if fator == 1 else ", corrigida pela divisão de prêmios atual"))
+    def mediana(ganhadores: np.ndarray, rateio: np.ndarray) -> float:
+        i = np.flatnonzero(~base.especial & (base.arrecadacao > 0) & (ganhadores > 0))[-CONCURSOS_RECENTES:]
+        # a parte da arrecadação que vai para cada faixa muda de tempos em tempos: traz todos para a que vale hoje
+        parte = ganhadores[i] * rateio[i] / base.arrecadacao[i]
+        return float(np.median(rateio[i] * parte[-1] / parte))
+
+    return Premios(mediana(base.ganhadores4, base.rateio4), mediana(base.ganhadores5, base.rateio5), f"mediana dos últimos {CONCURSOS_RECENTES} concursos comuns, corrigida pela divisão de prêmios atual")
 
 
 def valor(k: int, acertos: int, p: Premios) -> float:

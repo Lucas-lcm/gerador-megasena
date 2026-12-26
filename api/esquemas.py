@@ -95,6 +95,98 @@ class Recomendacao(BaseModel):
     opcoes: list[Opcao]
 
 
+class OpiniaoMedia(BaseModel):
+    menos_gente_quadra: float = Field(description="Se o jogo for sorteado: chance de a quadra ter menos ganhadores que o normal da época")
+    menos_gente_quina: float
+    ganhadores_quadra: float = Field(description="Se o jogo for sorteado: ganhadores da quadra por milhão de reais apostado")
+    ganhadores_quina: float
+    premio_quadra: float = Field(description="Quanto a quadra tende a pagar quando o jogo faz 4 acertos, em reais")
+    premio_quina: float
+
+
+class OpiniaoJogo(OpiniaoMedia):
+    melhor_que: float = Field(description="Parte dos jogos ao acaso que o modelo acha mais disputados que este")
+
+
+class Opiniao(BaseModel):
+    concurso: Literal["virada", "comum"]
+    ultimo_concurso: int
+    jogos: list[OpiniaoJogo] = Field(description="Na mesma ordem dos jogos da aposta")
+    ao_acaso: OpiniaoMedia = Field(description="Média de 3.000 jogos ao acaso, para comparar")
+
+
+class JogoParaConferir(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dezenas: list[int] = Field(description="De 6 a 20 dezenas diferentes, de 1 a 60")
+    concurso: Literal["virada", "comum"] = "comum"
+
+    @field_validator("dezenas")
+    @classmethod
+    def _dezenas(cls, v: list[int]) -> list[int]:
+        if fora := [d for d in v if not 1 <= d <= 60]:
+            raise ValueError(f"As dezenas vão de 01 a 60. Confira: {', '.join(map(str, fora))}.")
+        if repetidas := sorted({d for d in v if v.count(d) > 1}):
+            raise ValueError(f"Há dezena repetida: {', '.join(f'{d:02d}' for d in repetidas)}.")
+        if not 6 <= len(v) <= 20:
+            raise ValueError(f"Um jogo tem de 6 a 20 dezenas. Você informou {len(v)}.")
+        return sorted(v)
+
+
+class Faixa(BaseModel):
+    acertos: int
+    vezes: int
+    esperado: float = Field(description="Média de um jogo qualquer com a mesma quantidade de dezenas")
+
+
+class ConcursoPremiado(BaseModel):
+    concurso: int
+    data: str
+    sorteadas: list[int]
+    acertos: int
+    premio: float = Field(description="Em valores da época")
+
+
+class Conferencia(BaseModel):
+    dezenas: list[int]
+    preco: int
+    concursos: int
+    sena_1_em: int
+    faixas: list[Faixa]
+    premiados: list[ConcursoPremiado]
+    reprovado_em: list[str] = Field(description="Filtros ligados na sua configuração em que o jogo não passa")
+    opiniao: OpiniaoJogo
+    ao_acaso: OpiniaoMedia
+
+
+class EnderecoDocumento(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    endereco: str = Field(max_length=500, description="Em branco, tira o link")
+
+    @field_validator("endereco")
+    @classmethod
+    def _endereco(cls, v: str) -> str:
+        v = v.strip()
+        if v and not re.fullmatch(r"https://[^\s/]+\.[^\s/]+(/\S*)?", v):
+            raise ValueError("O endereço precisa começar com https:// e não pode ter espaços.")
+        return v
+
+
+class VersaoModelo(BaseModel):
+    id: int = Field(description="0 é o modelo que veio com o app")
+    ativo: bool
+    criado_em: datetime
+    ultimo_concurso: int
+    concursos: int
+    avaliacao: dict
+
+
+class SituacaoModelo(VersaoModelo):
+    base_ate: int = Field(description="Último concurso da base de sorteios")
+    concursos_novos: dict | None = Field(description="Desempenho nos concursos posteriores ao treino; precisa de 30")
+    estudo: dict = Field(description="Comparação dos algoritmos que levou à escolha")
+    documento: str = Field(description="Endereço do documento completo, se configurado")
+
+
 class Conta(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int

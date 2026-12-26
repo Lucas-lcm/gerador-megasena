@@ -8,6 +8,7 @@ import numpy as np
 
 from . import ErroGerador
 from .config import Config
+from .estatisticas import PAR_COLUNA, PAR_LINHA, pares_completos
 from .popularidade import popularidade
 from .sorteios import Base, mascaras
 
@@ -67,6 +68,8 @@ class Regras:
             linha, coluna = (j - 1) // 10, (j - 1) % 10
             ok &= np.max([(linha == i).sum(axis=1) for i in range(6)], axis=0) <= c.maximo_por_linha
             ok &= np.max([(coluna == i).sum(axis=1) for i in range(10)], axis=0) <= c.maximo_por_coluna
+        if c.usar_agrupamentos:
+            ok &= (pares_completos(j, PAR_LINHA) == 0) & (pares_completos(j, PAR_COLUNA) == 0)
         j = j[ok]
         m = mascaras(j)
         ok = np.ones(len(j), dtype=bool)
@@ -96,6 +99,7 @@ class Regras:
             "popularidade": {"usar_popularidade": False}, "dezenas até 31": {"usar_ate_31": False}, "soma": {"usar_soma": False},
             "pares": {"usar_pares": False}, "números seguidos": {"usar_seguidos": False}, "linhas e colunas": {"usar_linhas_colunas": False},
             "senas e quinas já sorteadas": {"bloquear_senas_e_quinas": False}, "progressões (PA e PG)": {"bloquear_pa_pg": False},
+            "agrupamentos do PHP": {"usar_agrupamentos": False},
         }
         amostra = sortear(self.rng, k, LOTE)
         ganho = {nome: len(self.filtrar(amostra, self.c.model_copy(update=m))) for nome, m in opcoes.items()}

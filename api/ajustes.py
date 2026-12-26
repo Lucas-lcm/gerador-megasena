@@ -5,7 +5,7 @@ import tomllib
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parent.parent
-NOMES = ("USUARIO", "SENHA_HASH", "CHAVE_TOKEN", "DATABASE_URL", "API_URL")
+NOMES = ("USUARIO", "SENHA_HASH", "CHAVE_TOKEN", "DATABASE_URL", "API_URL", "DOCUMENTO_MODELO")
 
 
 class AjusteAusente(RuntimeError):

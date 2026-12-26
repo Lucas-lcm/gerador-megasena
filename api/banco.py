@@ -78,6 +78,28 @@ class Sorteio(Tabela):
     ganhadores5: Mapped[int] = mapped_column(Integer)
     rateio5: Mapped[float] = mapped_column(Float)
     arrecadacao: Mapped[float] = mapped_column(Float)
+    ganhadores6: Mapped[int] = mapped_column(Integer, server_default="0")
+    rateio6: Mapped[float] = mapped_column(Float, server_default="0")
+    acumulado6: Mapped[float] = mapped_column(Float, server_default="0")
+    estimativa: Mapped[float] = mapped_column(Float, server_default="0")
+
+
+class ModeloTreinado(Tabela):
+    """Versões do modelo treinadas pelo app. Sem nenhuma ativa, vale a original, em dados/modelo.json."""
+
+    __tablename__ = "modelos"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ativo: Mapped[bool] = mapped_column(Boolean, default=False)
+    dados: Mapped[dict] = mapped_column(JSON)
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_agora)
+
+
+class Opcao(Tabela):
+    """Opções do app que o administrador muda pela tela."""
+
+    __tablename__ = "opcoes"
+    chave: Mapped[str] = mapped_column(String(40), primary_key=True)
+    valor: Mapped[str] = mapped_column(Text)
 
 
 _trava = threading.Lock()
@@ -163,6 +185,17 @@ def _migrar(s: Session) -> None:
     s.execute(update(Aposta).where(Aposta.usuario_id.is_(None)).values(usuario_id=principal.id, atualizado_em=Aposta.atualizado_em))
 
 
+def _completar_sorteios(s: Session, linhas: list[dict]) -> None:
+    """Bancos antigos não têm as colunas da sena, que o modelo usa: cria e preenche com os sorteios do projeto."""
+    existentes = {c["name"] for c in inspect(s.connection()).get_columns("sorteios")}
+    novas = {"ganhadores6": "integer", "rateio6": "double precision", "acumulado6": "double precision", "estimativa": "double precision"}
+    if faltam := [c for c in novas if c not in existentes]:
+        for c in faltam:
+            s.execute(text(f"alter table sorteios add column {c} {novas[c]} not null default 0"))
+        if ultimo := ultimo_concurso(s):
+            s.execute(update(Sorteio), [{c: x[c] for c in ("concurso", *novas)} for x in linhas[:ultimo]])
+
+
 def motor():
     """Abre o banco no primeiro uso, cria as tabelas e carrega os sorteios do projeto."""
     global _motor
@@ -175,6 +208,7 @@ def motor():
                 if m.dialect.name == "postgresql":
                     _proteger(s)
                 _migrar(s)
+                _completar_sorteios(s, linhas)
                 if ultimo_concurso(s) < linhas[-1]["concurso"]:
                     gravar_sorteios(s, linhas)
             _motor = m

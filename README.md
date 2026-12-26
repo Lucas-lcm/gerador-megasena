@@ -10,21 +10,31 @@ O gerador não aumenta a chance de acertar. Ele evita dezenas muito apostadas, p
 app.py               entrada: Streamlit em / e a API em /api, no mesmo servidor
 streamlit_app.py     telas (não calcula nada, só chama a API)
 front/cliente.py     chamadas HTTP com token
+front/visual.py      cores, cabeçalho e bolinhas
 api/                 FastAPI: rotas, login, banco
-nucleo/              regras, popularidade, geração e teste
+nucleo/              regras, popularidade, geração, teste e modelo
+  estatisticas.py    as 112 colunas do modelo, calculadas com os sorteios
+  conferencia.py     como um jogo digitado teria ido no passado
+  modelo.py          treino (scikit-learn), versões e opinião sobre os jogos
 dados/sorteios.csv   concursos 1 a 3099 (15/12/2026)
+dados/modelo.json    modelo original, com as notas do teste
+dados/estudo.json    comparação dos algoritmos, mostrada na página O modelo
 criar_acesso.py      cria ou troca o administrador principal
 tests/               testes automáticos
 ```
 
 ## Telas
 
-1. **Sugerir divisão:** informe o orçamento, o concurso (Mega da Virada ou Mega-Sena comum) e quantos jogos aceita registrar. A ferramenta compara as divisões entre jogos de 6 a 10 dezenas e mostra a recomendada e as alternativas. Ao aprovar, gera e salva os jogos com os filtros salvos.
-2. **Configurar jogos:** dezenas por jogo (6 a 10, dá para misturar), quantos jogos de cada, orçamento e cada filtro com botão de ligar. Fica salvo no banco, separado por usuário.
-3. **Gerar jogos:** gera com a configuração salva.
-4. **Minhas apostas**, **Sorteios** e **Testar o método** (também usa a configuração salva).
-5. **Minha conta:** troca da própria senha.
-6. **Usuários** (só administradores): cria pessoas, desativa o acesso, gera nova senha e define outros administradores.
+1. **Início:** o que o app faz e como usar.
+2. **Sugerir divisão:** informe o orçamento, o concurso (Mega da Virada ou Mega-Sena comum) e quantos jogos aceita registrar. A ferramenta compara as divisões entre jogos de 6 a 10 dezenas e mostra a recomendada e as alternativas. Ao aprovar, gera e salva os jogos com os filtros salvos.
+3. **Configurar jogos:** dezenas por jogo (6 a 10, dá para misturar), quantos jogos de cada, orçamento e cada filtro com botão de ligar. Fica salvo no banco, separado por usuário.
+4. **Gerar jogos:** gera com a configuração salva.
+5. **Minhas apostas**, com o botão **Ver a opinião do modelo**, e **Sorteios**.
+6. **Conferir um jogo:** digite um jogo e veja como ele teria ido em todos os concursos, a opinião do modelo e em quais filtros não passa.
+7. **Entenda o modelo:** para que serve, como ler as estimativas, como foi escolhido e o link do documento. Administradores treinam e trocam a versão aqui.
+8. **Usuários** (só administradores): cria pessoas, desativa o acesso, gera nova senha e define outros administradores.
+
+Trocar a própria senha e sair ficam no menu com o nome do usuário, no canto superior direito.
 
 ### Usuários
 
@@ -34,13 +44,27 @@ tests/               testes automáticos
 - Quem tem apostas salvas não pode ser apagado, só desativado.
 - Bancos da versão de login único são atualizados sozinhos na primeira abertura: o que já existia fica com o administrador principal.
 
+### A opinião do modelo
+
+- **Opinião:** se as dezenas do jogo forem sorteadas, o prêmio é dividido com menos gente que o normal? É uma regressão logística com 112 colunas.
+- **Estimativas:** quantos ganhadores a combinação atrai por milhão apostado e quanto a quadra e a quina tendem a pagar. É uma regressão de Poisson.
+- Não muda a chance de acertar e não estima a sena, que tem poucos ganhadores no histórico.
+
+**Para manter atualizado:** ao enviar a planilha da Caixa em **Sorteios**, as 112 colunas se atualizam sozinhas. Para o modelo aprender com os concursos novos, um administrador clica em **Treinar nova versão** na página **Entenda o modelo**, compara as notas e escolhe **Usar**. Dá para voltar à anterior a qualquer momento.
+
+**Documento completo:** publique o PDF e cole o link em **Entenda o modelo** > **Endereço do documento** (administrador). O botão aparece para todos.
+
+### Agrupamentos do PHP
+
+Filtro com a regra do gerador original: no máximo uma dezena de cada par, nas "linhas" (01-03, 02-04, 05-07...) e nas "colunas" (01-60, 02-59...). Vem ligado, também para quem já tinha configuração salva. É diferente de **Linhas e colunas do volante**.
+
 ### Como a sugestão é escolhida
 
 - **Ganhar mais vezes:** maior chance de algum prêmio (quadra, quina ou sena).
 - **Recuperar o gasto:** maior chance de ganhar pelo menos o valor apostado.
 - **Equilíbrio (recomendada):** maior chance de recuperar o gasto entre as divisões que mantêm pelo menos 60% da maior chance de algum prêmio.
 
-As chances vêm de simulação. Os prêmios são estimados: na Virada, os da última edição; no concurso comum, a mediana dos últimos 100. Cada divisão usa no máximo dois tamanhos de jogo. A chance da sena só depende do valor apostado, então não entra na escolha.
+As chances vêm de simulação. Os prêmios são estimados: na Virada, os da última edição; no concurso comum, a mediana dos últimos 30. Os dois são corrigidos pela divisão de prêmios em vigor, que a planilha da Caixa revela. Quando a regra muda entre uma Virada e outra, o corte é registrado em `CORTES`, em `nucleo/sorteios.py`. Cada divisão usa no máximo dois tamanhos de jogo. A chance da sena só depende do valor apostado, então não entra na escolha.
 
 Efeito de cada filtro no prêmio médio, sozinho, nos últimos 1.000 concursos (jogos de 7 dezenas, comparado com jogos ao acaso):
 
@@ -106,8 +130,14 @@ Se o app não abrir com `app.py`, troque o Main file path para `streamlit_app.py
 | GET | `/apostas/{id}` | Mostra uma aposta com os jogos |
 | PATCH | `/apostas/{id}` | Muda nome, observação e "já registrada" |
 | DELETE | `/apostas/{id}` | Apaga |
+| GET | `/apostas/{id}/opiniao` | O que o modelo acha de cada jogo |
+| POST | `/jogos/conferencia` | Confere um jogo digitado: histórico, filtros e opinião |
+| PUT | `/modelo/documento` | Guarda o link do documento do modelo (administrador) |
+| GET | `/modelo` | Modelo em uso, notas e comparação dos algoritmos |
+| GET / POST | `/modelo/versoes` | Lista ou treina versões (administrador) |
+| PUT | `/modelo/versoes/{id}` | Escolhe a versão em uso; 0 é a original (administrador) |
 | GET / PUT | `/sorteios` | Mostra ou atualiza a base com a planilha da Caixa (atualizar: administrador) |
-| POST | `/testes` | Compara o método com jogos ao acaso |
+| POST | `/testes` | Compara o método com jogos ao acaso (só pela API) |
 | GET | `/saude` | Diz se a API está no ar (única rota aberta, além do login) |
 
 ```python

@@ -41,6 +41,7 @@ class Config(BaseModel):
     usar_linhas_colunas: bool = True
     maximo_por_linha: int = Field(3, ge=1, le=10)
     maximo_por_coluna: int = Field(3, ge=1, le=6)
+    usar_agrupamentos: bool = Field(True, description="Regra do gerador em PHP: no máximo uma dezena de cada par (01-03, 05-07... e 01-60, 02-59...)")
 
     candidatos: int = Field(400, ge=10, le=2000, description="Candidatos avaliados por jogo escolhido")
     semente: int = Field(0, ge=0, le=999_999_999, description="0 = jogos diferentes a cada vez")

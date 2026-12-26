@@ -2,6 +2,7 @@
 
 import csv
 import io
+import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -9,9 +10,11 @@ import pandas as pd
 import streamlit as st
 
 from front.cliente import ErroApi, SessaoExpirada, carregar_segredos, chamar
+from front.visual import AVISO, aplicar, bolas, lista
 from nucleo.config import LIMITES, PRECOS
 
 st.set_page_config(page_title="Gerador Mega-Sena", page_icon=":material/casino:", layout="centered")
+aplicar()
 carregar_segredos()
 
 
@@ -54,7 +57,7 @@ def pedir(metodo: str, caminho: str, **kw):
 # ---------------------------------------------------------------- entrada
 
 def tela_login() -> None:
-    st.title("Gerador Mega-Sena")
+    st.title("Entrar")
     if aviso := st.session_state.pop("aviso", ""):
         st.warning(aviso)
     with st.form("login"):
@@ -69,6 +72,7 @@ def tela_login() -> None:
             if conta := pedir("GET", "/conta"):
                 st.session_state["conta"] = conta
                 st.rerun()
+    st.caption(AVISO)
 
 
 def formulario_de_senha(rotulo_atual: str) -> bool:
@@ -102,6 +106,25 @@ def tela_primeiro_acesso() -> None:
         sair()
 
 
+@st.dialog("Trocar senha")
+def dialogo_senha() -> None:
+    if st.session_state["conta"]["principal"]:
+        st.write("A senha do administrador principal fica nos Secrets do app. Para trocar, rode `python criar_acesso.py` e copie o novo `secrets.toml` para o Streamlit.")
+    elif formulario_de_senha("Senha atual"):
+        st.success("Senha trocada. As outras sessões abertas foram encerradas.")
+
+
+def menu_do_usuario() -> None:
+    """Quem está conectado, no canto superior direito."""
+    conta = st.session_state["conta"]
+    with st.container(key="menu_usuario"), st.popover(conta["usuario"], icon=":material/account_circle:"):
+        st.caption("Administrador" if conta["admin"] else "Usuário")
+        if st.button("Trocar senha", icon=":material/key:", type="tertiary"):
+            dialogo_senha()
+        if st.button("Sair", icon=":material/logout:", type="tertiary"):
+            sair()
+
+
 # ---------------------------------------------------------------- partes comuns
 
 def texto_dos_jogos(a: dict) -> str:
@@ -122,6 +145,65 @@ def csv_dos_jogos(a: dict) -> bytes:
     return f.getvalue().encode("utf-8-sig")
 
 
+def parecer(o: dict) -> str:
+    """Traduz as duas probabilidades do modelo em uma frase."""
+    p = (o["menos_gente_quadra"] + o["menos_gente_quina"]) / 2
+    return "Divide com menos gente" if p >= .7 else "Tende a menos gente" if p >= .5 else "Tende a mais gente" if p >= .3 else "Divide com mais gente"
+
+
+PARA_QUE_SERVE = ("Todo jogo com a mesma quantidade de dezenas tem a mesma chance. O que muda é **com quantas pessoas você divide o prêmio**. "
+                  "O modelo estima isso: quanto menos disputado o jogo, mais a quadra e a quina tendem a pagar, se você acertar.")
+
+
+def concurso_da_opiniao(padrao: str, chave: str) -> str:
+    return st.segmented_control("Concurso", list(CONCURSOS), format_func=CONCURSOS.get, default=padrao, required=True, key=chave)
+
+
+def tabela_da_opiniao(a: dict) -> pd.DataFrame | None:
+    """Mostra o resumo da opinião e devolve a tabela por jogo."""
+    st.markdown(PARA_QUE_SERVE)
+    x, y = st.columns([3, 2], vertical_alignment="bottom")
+    nome = a["nome"].lower()
+    virada = "virada" in nome or ("comum" not in nome and datetime.now(ZoneInfo("America/Sao_Paulo")).month == 12)
+    with x:
+        concurso = concurso_da_opiniao("virada" if virada else "comum", f"op_concurso{a['id']}")
+    y.page_link(PAGINA_MODELO, label="Entenda o modelo", icon=":material/neurology:")
+    with st.spinner("Consultando o modelo..."):
+        r = pedir("GET", f"/apostas/{a['id']}/opiniao", params={"concurso": concurso})
+    if r is None:
+        return None
+    jogos, acaso = r["jogos"], r["ao_acaso"]
+    media = lambda c: sum(o[c] for o in jogos) / len(jogos)
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Menos disputado que", f"{percentual(media('melhor_que'), 0)} dos jogos", help="Média dos seus jogos, comparados com 3.000 jogos ao acaso.")
+    for coluna, faixa in ((c2, "quadra"), (c3, "quina")):
+        v, base = media(f"premio_{faixa}"), acaso[f"premio_{faixa}"]
+        coluna.metric(f"{faixa.capitalize()}, se acertar", dinheiro(reais(v)), f"{percentual(v / base - 1, 0, True)} ante um jogo ao acaso", help=dinheiro(f"Quanto a {faixa} tende a pagar quando um jogo seu a acerta. Um jogo ao acaso: {reais(base)}."))
+    if fracos := sum(o["melhor_que"] < 0.5 for o in jogos):
+        st.info(f"{fracos} {'jogo é mais disputado' if fracos == 1 else 'jogos são mais disputados'} que a maioria. Se quiser melhorar a aposta, são os primeiros a trocar.")
+    else:
+        st.info("Todos os seus jogos são menos disputados que a maioria. Não há jogo que valha trocar por esse motivo.")
+    decimal = lambda v, casas: f"{v:.{casas}f}".replace(".", ",")
+    return pd.DataFrame({
+        "Jogo": [f"{i:03d}" for i in range(1, len(jogos) + 1)], "Dezenas": ["  ".join(f"{d:02d}" for d in j) for j in a["jogos"]], "Opinião": [parecer(o) for o in jogos],
+        "Menos disputado que": [percentual(o["melhor_que"], 0) for o in jogos],
+        "Menos gente na quadra": [percentual(o["menos_gente_quadra"], 0) for o in jogos], "Menos gente na quina": [percentual(o["menos_gente_quina"], 0) for o in jogos],
+        "Ganhadores da quadra": [decimal(o["ganhadores_quadra"], 0) for o in jogos], "Ganhadores da quina": [decimal(o["ganhadores_quina"], 2) for o in jogos],
+        "Quadra paga": [reais(o["premio_quadra"]) for o in jogos], "Quina paga": [reais(o["premio_quina"]) for o in jogos]})
+
+
+EXPLICACAO = {
+    "Opinião": "Resumo das chances de menos gente na quadra e na quina.",
+    "Menos disputado que": "Parte de 3.000 jogos ao acaso que o modelo acha mais disputados que este.",
+    "Menos gente na quadra": "Se estas dezenas forem sorteadas: chance de a quadra ter menos ganhadores que o normal da época.",
+    "Menos gente na quina": "O mesmo, para a quina.",
+    "Ganhadores da quadra": "Se estas dezenas forem sorteadas: ganhadores para cada milhão de reais apostado no concurso.",
+    "Ganhadores da quina": "O mesmo, para a quina.",
+    "Quadra paga": "Quanto a quadra tende a pagar quando este jogo faz 4 acertos.",
+    "Quina paga": "Quanto a quina tende a pagar quando este jogo faz 5 acertos.",
+}
+
+
 def mostrar_aposta(a: dict) -> None:
     r = a["resumo"]
     c1, c2, c3, c4 = st.columns([2, 3, 3, 5])
@@ -129,10 +211,14 @@ def mostrar_aposta(a: dict) -> None:
     c2.metric("Custo", reais(r["custo"]))
     c3.metric("Algum prêmio", f"1 em {milhar(r['premio_1_em'])}" if r["premio_1_em"] else "–", help="Chance de pelo menos uma quadra, por simulação de 300 mil sorteios.")
     c4.metric("Sena", f"1 em {milhar(r['sena_1_em'])}", help="A chance da sena só depende do valor apostado, não das dezenas escolhidas.")
-    tabela = pd.DataFrame({"Jogo": [f"{i:03d}" for i in range(1, len(a["jogos"]) + 1)], "Dezenas": ["  ".join(f"{d:02d}" for d in j) for j in a["jogos"]],
-                           "Preço": [reais(PRECOS[len(j)]) for j in a["jogos"]]})
-    st.dataframe(tabela, hide_index=True, width="stretch", height=min(36 * len(tabela) + 38, 520),
-                 column_config={"Jogo": st.column_config.TextColumn(width=60), "Preço": st.column_config.TextColumn(width=80)})
+    opiniao = tabela_da_opiniao(a) if st.toggle("Ver a opinião do modelo", key=f"opiniao{a['id']}", help="Mostra se cada jogo tende a dividir o prêmio com pouca ou muita gente.") else None
+    if opiniao is None:
+        lista(["Jogo", "Dezenas", "Preço"], [[f"{i:03d}", bolas(j), reais(PRECOS[len(j)])] for i, j in enumerate(a["jogos"], 1)], 1)
+    else:
+        st.dataframe(opiniao, hide_index=True, width="stretch", height=min(35 * len(opiniao) + 38, 520),
+                     column_config={"Jogo": st.column_config.TextColumn(width=60), **{c: st.column_config.TextColumn(help=t) for c, t in EXPLICACAO.items()}})
+    if opiniao is not None:
+        st.caption("Passe o mouse no título de cada coluna para ver o que ela diz. São estimativas: o prêmio real só sai no sorteio.")
     c1, c2 = st.columns(2)
     c1.download_button("Baixar em texto", texto_dos_jogos(a), f"jogos_{a['id']}.txt", "text/plain", icon=":material/download:", width="stretch", key=f"txt{a['id']}")
     c2.download_button("Baixar para Excel (CSV)", csv_dos_jogos(a), f"jogos_{a['id']}.csv", "text/csv", icon=":material/download:", width="stretch", key=f"csv{a['id']}")
@@ -153,7 +239,8 @@ FILTROS = {
     "usar_ate_31": "Dezenas até 31",
     "usar_soma": "Soma",
     "usar_pares": "Pares e ímpares",
-    "usar_linhas_colunas": "Linhas e colunas",
+    "usar_linhas_colunas": "Linhas e colunas do volante",
+    "usar_agrupamentos": "Agrupamentos do PHP",
 }
 
 
@@ -319,6 +406,7 @@ def pagina_configurar() -> None:
         bloco_filtro(c, v, "usar_soma", "Confere todos os grupos de 6 dezenas dentro do jogo.", n, soma)
         bloco_filtro(c, v, "usar_pares", "Limita quantas dezenas pares o jogo pode ter.", n, pares)
         bloco_filtro(c, v, "bloquear_pa_pg", "Recusa 6 dezenas em progressão, como 05 10 15 20 25 30.", n)
+        bloco_filtro(c, v, "usar_agrupamentos", "No máximo uma dezena de cada par: 01-03, 02-04, 05-07… (linhas) e 01-60, 02-59, 03-58… (colunas).", n)
     with direita:
         bloco_filtro(c, v, "bloquear_senas_e_quinas", "Recusa jogo que contenha uma sena ou quina de concurso passado.", n)
         bloco_filtro(c, v, "preferir_menos_quadras", "Só desempata: prefere o jogo com menos quadras já sorteadas.", n)
@@ -446,13 +534,12 @@ def pagina_sorteios() -> None:
     if r := pedir("GET", "/sorteios"):
         u = r["ultimos"][0]
         st.write(f"A base vai até o concurso **{u['concurso']}**, de {u['data']}.")
-        st.dataframe(pd.DataFrame({"Concurso": [str(x["concurso"]) for x in r["ultimos"]], "Data": [x["data"] for x in r["ultimos"]],
-                                   "Dezenas": ["  ".join(f"{d:02d}" for d in x["dezenas"]) for x in r["ultimos"]]}), hide_index=True, width="stretch")
+        lista(["Concurso", "Data", "Dezenas"], [[str(x["concurso"]), x["data"], bolas(x["dezenas"])] for x in r["ultimos"]], 2)
     if not st.session_state["conta"]["admin"]:
         st.caption("Só administradores atualizam a base, porque ela vale para todos.")
         return
     st.subheader("Atualizar")
-    st.write("Baixe a planilha de resultados da Mega-Sena no site da Caixa e envie aqui. Se ela tiver algum problema, a base atual continua valendo.")
+    st.write("Baixe a planilha de resultados da Mega-Sena no site da Caixa e envie aqui. Isso também atualiza os dados que o modelo usa. Se ela tiver algum problema, a base atual continua valendo.")
     arquivo = st.file_uploader("Planilha da Caixa (.xlsx)", type="xlsx")
     if st.button("Atualizar base", type="primary", disabled=arquivo is None):
         with st.spinner("Lendo a planilha..."):
@@ -462,37 +549,200 @@ def pagina_sorteios() -> None:
             st.rerun()
 
 
-def pagina_teste() -> None:
-    st.title("Testar o método")
-    st.write("Compara o gerador com jogos ao acaso nos últimos 1.000 concursos. Em cada etapa, as regras só conhecem os sorteios anteriores. Usa os filtros salvos em Configurar jogos.")
-    k = st.segmented_control("Dezenas por jogo", [6, 7, 8], default=7, required=True)
-    if st.button("Rodar teste", type="primary"):
-        with st.spinner("Testando..."):
-            r = pedir("POST", "/testes", json={"dezenas_por_jogo": k})
-        if r:
-            st.session_state["teste"] = r
-    if r := st.session_state.get("teste"):
-        a, b = st.columns(2)
-        ganho = lambda v: percentual(v, 0, True) if v is not None else "–"
-        a.metric("Prêmio médio da quadra", ganho(r["ganho_premio_quadra"]), help="Gerador comparado com jogos ao acaso.")
-        b.metric("Prêmio médio da quina", ganho(r["ganho_premio_quina"]), help="Há poucas quinas no teste, então este número oscila mais.")
-        st.dataframe(pd.DataFrame({"": ["Gerador", "Ao acaso", "Esperado pela matemática"],
-                                   "Quadras": [milhar(r["gerador"]["quadras"]), milhar(r["acaso"]["quadras"]), milhar(r["quadras_esperadas"])],
-                                   "Quinas": [milhar(r["gerador"]["quinas"]), milhar(r["acaso"]["quinas"]), "–"]}), hide_index=True, width="stretch")
-        st.caption(f"Concursos {r['concurso_inicial']} a {r['concurso_final']}, jogos de {r['dezenas_por_jogo']} dezenas, {milhar(r['conferencias'])} conferências de cada tipo. "
-                   "A quantidade de acertos deve ficar parecida; o que muda é o valor do prêmio.")
+def pagina_inicio() -> None:
+    st.title("Bem-vindo ao Gerador Mega-Sena")
+    st.write("Um app para montar jogos da Mega-Sena e da Mega da Virada com critério, em vez de escolher dezenas no palpite.")
+    with st.container(border=True):
+        st.markdown("**O objetivo**")
+        st.markdown("Ganhar mais **quando acertar**. Muita gente aposta em datas e números da sorte. Quando saem essas dezenas, o prêmio é dividido com mais pessoas. "
+                    "O app procura jogos que pouca gente faz e espalha bem as dezenas entre eles.")
+    st.subheader("Como usar")
+    passos = [
+        ("1. Defina os filtros", "Escolha o que aceitar nos jogos: dezenas pouco apostadas, soma, pares, agrupamentos. Já vem tudo pronto; mude só se quiser.", PAGINA_CONFIGURAR, "Configurar jogos"),
+        ("2. Diga quanto quer gastar", "O app compara as divisões entre jogos de 6 a 10 dezenas e recomenda uma. Ao aprovar, ele gera e salva os jogos.", PAGINA_SUGERIR, "Sugerir divisão"),
+        ("3. Veja a opinião do modelo", "Em cada aposta salva, o modelo estima quais jogos são mais disputados e quanto cada prêmio tende a pagar.", PAGINA_APOSTAS, "Minhas apostas"),
+        ("4. Aposte na Caixa", "O app não faz a aposta. Baixe a lista, registre os jogos nos canais oficiais e marque aqui como registrada.", PAGINA_APOSTAS, "Baixar os jogos"),
+    ]
+    for titulo, texto, pagina, rotulo in passos:
+        with st.container(border=True):
+            x, y = st.columns([5, 2], vertical_alignment="center")
+            x.markdown(f"**{titulo}**  \n{texto}")
+            y.page_link(pagina, label=rotulo, icon=":material/arrow_forward:")
+    st.subheader("Também dá para")
+    st.page_link(PAGINA_CONFERIR, label="**Conferir um jogo seu:** como ele teria ido em todos os concursos e o que o modelo acha dele", icon=":material/fact_check:")
+    st.page_link(PAGINA_MODELO, label="**Entender o modelo:** para que servem as estimativas e como ele foi escolhido", icon=":material/neurology:")
+    st.subheader("O que ele não faz")
+    st.warning("Nenhum método aumenta a chance de acertar: jogos com a mesma quantidade de dezenas têm a mesma chance. Em média, a loteria devolve menos do que se aposta. Jogue só o que não faz falta.")
+    st.subheader("Quem fez")
+    x, y = st.columns(2)
+    with x.container(border=True):
+        st.markdown("**Antonio Gustavo**  \nIdeia original, regras e filtros do primeiro gerador")
+    with y.container(border=True):
+        st.markdown("**Lucas Cardoso de Menezes**  \nAnálise dos dados, app e modelo")
+    st.caption(AVISO)
 
 
-def pagina_conta() -> None:
-    conta = st.session_state["conta"]
-    st.title("Minha conta")
-    st.write(f"Usuário: **{conta['usuario']}**" + (" (administrador)" if conta["admin"] else ""))
-    if conta["principal"]:
-        st.info("Este é o administrador principal. A senha dele fica nos Secrets do app: para trocar, rode `python criar_acesso.py` e copie o novo `secrets.toml` para o Streamlit.")
+def ler_dezenas(texto: str) -> list[int]:
+    """Aceita espaço, vírgula, traço ou ponto entre as dezenas."""
+    return [int(x) for x in re.findall(r"\d+", texto)]
+
+
+def pagina_conferir() -> None:
+    st.title("Conferir um jogo")
+    st.write("Digite um jogo para ver como ele teria ido em todos os concursos já sorteados e o que o modelo acha dele. Nada é salvo.")
+    with st.form("conferir"):
+        texto = st.text_input("Dezenas", placeholder="05 12 23 34 45 56", max_chars=100, help="De 6 a 20 dezenas, de 01 a 60, separadas por espaço ou vírgula.")
+        virada = datetime.now(ZoneInfo("America/Sao_Paulo")).month == 12
+        concurso = concurso_da_opiniao("virada" if virada else "comum", "conferir_concurso")
+        pediu = st.form_submit_button("Conferir", type="primary")
+    if pediu:
+        st.session_state.pop("conferencia", None)
+        if not (dezenas := ler_dezenas(texto)):
+            st.error("Digite as dezenas do jogo.")
+        elif r := pedir("POST", "/jogos/conferencia", json={"dezenas": dezenas, "concurso": concurso}):
+            st.session_state["conferencia"] = {**r, "concurso": concurso}
+    if r := st.session_state.get("conferencia"):
+        mostrar_conferencia(r)
+
+
+def mostrar_conferencia(r: dict) -> None:
+    o, acaso, k = r["opiniao"], r["ao_acaso"], len(r["dezenas"])
+    st.html(bolas(r["dezenas"], grande=True))
+    st.caption(dinheiro(f"{k} dezenas, {reais(r['preco'])}. Chance da sena: 1 em {milhar(r['sena_1_em'])}, igual à de qualquer jogo de {k} dezenas."))
+
+    st.subheader("O que o modelo acha")
+    nivel = o["melhor_que"]
+    lado, parte = ("menos", nivel) if nivel >= .5 else ("mais", 1 - nivel)
+    frase = f"**{parecer(o)}.** Este jogo é {lado} disputado que {'quase todos os' if parte >= .995 else f'{percentual(parte, 0)} dos'} jogos ao acaso."
+    (st.success if nivel >= .6 else st.info if nivel >= .4 else st.warning)(frase)
+    x, y = st.columns(2)
+    for coluna, faixa in ((x, "quadra"), (y, "quina")):
+        v, base = o[f"premio_{faixa}"], acaso[f"premio_{faixa}"]
+        coluna.metric(f"{faixa.capitalize()}, se acertar", dinheiro(reais(v)), f"{percentual(v / base - 1, 0, True)} ante um jogo ao acaso", help=dinheiro(f"Um jogo ao acaso: {reais(base)}."))
+    st.caption(f"Estimativa para a {CONCURSOS[r['concurso']]}. " + ("Em jogos de 7 ou mais dezenas, vale a média dos grupos de 6." if k > 6 else ""))
+    st.page_link(PAGINA_MODELO, label="Entenda o modelo", icon=":material/neurology:")
+
+    st.subheader(f"Como teria ido em {milhar(r['concursos'])} concursos")
+    nomes = {6: "Sena", 5: "Quina", 4: "Quadra", 3: "3 acertos"}
+    for coluna, f in zip(st.columns(4), r["faixas"]):
+        esperado = f["esperado"]
+        media = "quase zero" if esperado < .005 else f"{esperado:.{0 if esperado >= 20 else 1 if esperado >= 1 else 2}f}".replace(".", ",")
+        coluna.metric(nomes[f["acertos"]], milhar(f["vezes"]))
+        coluna.caption(f"Média: {media}")
+    st.caption("Média é o que um jogo qualquer do mesmo tamanho teria feito. Ter ido bem ou mal no passado não muda a chance no próximo sorteio.")
+    if r["premiados"]:
+        lista(["Concurso", "Data", "Sorteadas", "Acertos", "Prêmio da época"],
+              [[str(p["concurso"]), p["data"], bolas(p["sorteadas"], set(r["dezenas"])), str(p["acertos"]), reais(p["premio"])] for p in r["premiados"]], 2)
+    else:
+        st.write("Este jogo nunca teria feito quadra, quina ou sena.")
+
+    st.subheader("Seus filtros")
+    if r["reprovado_em"]:
+        st.write(f"O gerador não criaria este jogo com a sua configuração. Ele não passa em: **{', '.join(FILTROS[f] for f in r['reprovado_em'])}**.")
+    else:
+        st.write("Este jogo passa em todos os filtros da sua configuração.")
+
+
+def pagina_modelo() -> None:
+    st.title("Entenda o modelo")
+    r = pedir("GET", "/modelo")
+    if r is None:
         return
-    st.subheader("Trocar senha")
-    if formulario_de_senha("Senha atual"):
-        st.success("Senha trocada. As outras sessões abertas foram encerradas.")
+    if aviso := st.session_state.pop("modelo_ok", ""):
+        st.success(aviso)
+    teste, algoritmos, admin = r["avaliacao"]["no_teste"], r["estudo"]["algoritmos"], st.session_state["conta"]["admin"]
+    decimal = lambda v, casas=3: f"{v:.{casas}f}".replace(".", ",")
+
+    st.subheader("Para que serve")
+    st.markdown(PARA_QUE_SERVE)
+    x, y = st.columns(2)
+    with x.container(border=True):
+        st.markdown("**Ajuda a**\n- escolher entre jogos com a mesma chance\n- achar os jogos da aposta que vale trocar\n- ter uma ideia de quanto a quadra e a quina pagariam")
+    with y.container(border=True):
+        st.markdown("**Não serve para**\n- prever as dezenas do próximo sorteio\n- aumentar a chance de acertar\n- estimar a sena: há poucos ganhadores no histórico")
+
+    st.subheader("Como ler cada informação")
+    st.markdown("| Informação | O que diz | Como usar |\n|---|---|---|\n"
+                "| **Menos disputado que 90%** | De cada 100 jogos ao acaso, 90 atraem mais gente que o seu | Quanto maior, melhor. Use para comparar seus jogos |\n"
+                "| **Menos gente** na quadra ou na quina | Chance de haver menos ganhadores que o normal, se as dezenas saírem | Acima de 50% é bom sinal |\n"
+                "| **Ganhadores** | Quantas pessoas ganhariam para cada milhão de reais apostado | Quanto menor, melhor |\n"
+                "| **Quadra e quina, se acertar** | Quanto o prêmio tende a pagar quando o seu jogo acerta | Compare com o valor de um jogo ao acaso |")
+
+    st.subheader("Dá para confiar?")
+    st.write("Testamos o modelo em concursos que ele não tinha visto. A pergunta era: este resultado teve menos ganhadores que o normal?")
+    for coluna, faixa in zip(st.columns(2), ("quadra", "quina")):
+        m = teste[faixa]
+        with coluna.container(border=True):
+            st.metric(f"Acertos na {faixa}", percentual(m["acuracia"], 0), help="No chute, seria perto de 50%.")
+            st.caption(f"O valor previsto do prêmio erra cerca de {percentual(m['erro_premio'], 0)}. Sem olhar as dezenas, erraria {percentual(m['erro_premio_sem_modelo'], 0)}.")
+    a, b = r["avaliacao"]["teste"]
+    st.caption(f"Teste nos concursos {a} a {b}. {'Modelo original do app' if r['id'] == 0 else f'Versão {r['id']}'}, treinado com {milhar(r['concursos'])} concursos, até o {r['ultimo_concurso']}.")
+    if n := r["concursos_novos"]:
+        st.write(f"Nos {n['concursos']} concursos que saíram depois do treino, acertou {percentual(n['quadra']['acuracia'], 0)} na quadra e {percentual(n['quina']['acuracia'], 0)} na quina.")
+
+    st.subheader("Como ele foi escolhido")
+    st.markdown(f"Comparamos {len(algoritmos)} algoritmos em {r['estudo']['alvos']} perguntas. A escolhida foi a **regressão logística**:\n"
+                "- teve a melhor posição média somando todas as perguntas;\n"
+                "- foi quase tão bem no teste quanto no treino, sinal de que aprendeu em vez de decorar;\n"
+                "- dá para explicar: cada característica do jogo soma ou tira pontos.")
+    if r["documento"]:
+        st.link_button("Abrir o documento com a comparação completa", r["documento"], icon=":material/description:", type="primary")
+    elif admin:
+        st.warning("Falta informar o endereço do documento. Cole o link abaixo e o botão aparece aqui para todos.")
+    else:
+        st.caption("O documento com a comparação completa ainda não foi publicado.")
+    if admin:
+        with st.expander("Endereço do documento", expanded=not r["documento"]):
+            with st.form("documento"):
+                endereco = st.text_input("Link do PDF no GitHub", r["documento"], placeholder="https://github.com/usuario/repositorio/blob/main/Documento.pdf")
+                salvou = st.form_submit_button("Salvar link")
+            if salvou and pedir("PUT", "/modelo/documento", json={"endereco": endereco}) is not None:
+                st.session_state["modelo_ok"] = "Link do documento salvo." if endereco.strip() else "Link do documento removido."
+                st.rerun()
+    with st.expander("Ver as notas dos algoritmos"):
+        st.dataframe(pd.DataFrame({
+            "Lugar": [x["lugar"] for x in algoritmos], "Algoritmo": [x["algoritmo"] for x in algoritmos], "Posição média": [decimal(x["posicao_media"], 1) for x in algoritmos],
+            **{f"{f.capitalize()}: {e}": [decimal(x[f][e]) for x in algoritmos] for f in ("quadra", "quina") for e in ("treino", "teste")}}), hide_index=True, width="stretch", height=35 * len(algoritmos) + 38)
+        st.caption("A nota vai de 0,5 (chute) a 1 (acerta sempre); o nome técnico é AUC. Posição média: colocação média nas perguntas do estudo, por isso menor é melhor. "
+                   "SVM e TabM têm nota um pouco maior no teste destas duas perguntas, mas dentro da margem de erro, e decoraram mais o treino.")
+    with st.expander("Como funciona por dentro"):
+        st.markdown("1. Cada jogo vira 112 características, todas calculadas com os sorteios da Caixa.\n"
+                    "2. O modelo aprendeu quais delas aparecem quando há muitos ou poucos ganhadores por real apostado.\n"
+                    "3. Ele soma os pontos do jogo e devolve uma chance de 0% a 100%, uma para a quadra e outra para a quina.\n"
+                    "4. Uma segunda conta, a regressão de Poisson, estima quantos ganhadores a combinação atrai. O prêmio é a parte da arrecadação reservada à faixa, dividida por eles.\n"
+                    "5. Em jogos de 7 ou mais dezenas, vale a média dos grupos de 6.")
+        exemplos = {"As 60 dezenas": "quais números estão no jogo", "Desenho do jogo": "soma, pares, linhas, sequências, datas", "Histórico dos sorteios": "frequência, atraso, ciclos, duplas", "Dados do concurso": "acumulado, estimativa da Caixa, dia"}
+        pesos = r["avaliacao"]["peso_dos_grupos"]
+        st.write("O que mais pesa na opinião:")
+        st.dataframe(pd.DataFrame({"Grupo": list(pesos), "O que inclui": [exemplos.get(g, "") for g in pesos], "Quanto a nota cai sem ele": [decimal(max(v, 0)) for v in pesos.values()]}), hide_index=True, width="stretch")
+    if admin:
+        atualizar_modelo(r)
+
+
+def atualizar_modelo(r: dict) -> None:
+    st.subheader("Atualizar o modelo")
+    novos = r["base_ate"] - r["ultimo_concurso"]
+    st.write("As 112 características se atualizam sozinhas quando a planilha da Caixa é enviada em Sorteios. Já o que o modelo aprendeu só muda quando você treina uma versão nova e escolhe usá-la. A cada 100 concursos, cerca de 8 meses, é suficiente.")
+    st.caption("Não há concurso novo desde o treino." if novos <= 0 else f"{'Há 1 concurso novo' if novos == 1 else f'Há {novos} concursos novos'} desde o treino.")
+    versoes = pedir("GET", "/modelo/versoes")
+    if versoes is None:
+        return
+    if st.button("Treinar nova versão", disabled=r["base_ate"] in [v["ultimo_concurso"] for v in versoes]):
+        with st.spinner("Treinando e medindo..."):
+            v = pedir("POST", "/modelo/versoes")
+        if v:
+            st.session_state["modelo_ok"] = f"Versão {v['id']} treinada. Compare as notas em Atualizar o modelo e escolha qual usar."
+            st.rerun()
+    for v in versoes:
+        with st.container(border=True):
+            x, y = st.columns([4, 1], vertical_alignment="center")
+            x.markdown(f"**{'Original do app' if v['id'] == 0 else f'Versão {v['id']}'}**" + (" :green-badge[Em uso]" if v["ativo"] else ""))
+            m = v["avaliacao"]["no_teste"]
+            x.caption(f"Até o concurso {v['ultimo_concurso']}, {quando(v['criado_em'])}. Nota no teste: quadra {f'{m['quadra']['auc']:.3f}'.replace('.', ',')}, quina {f'{m['quina']['auc']:.3f}'.replace('.', ',')}.")
+            if not v["ativo"] and y.button("Usar", key=f"usar{v['id']}", width="stretch"):
+                if pedir("PUT", f"/modelo/versoes/{v['id']}"):
+                    st.session_state["modelo_ok"] = "Versão trocada."
+                    st.rerun()
 
 
 @st.dialog("Apagar usuário")
@@ -582,24 +832,20 @@ if not (st.session_state.get("token") and st.session_state.get("conta")):
 elif st.session_state["conta"]["trocar_senha"]:
     tela_primeiro_acesso()
 else:
-    PAGINA_SUGERIR = st.Page(pagina_sugerir, title="Sugerir divisão", icon=":material/lightbulb:", url_path="sugerir", default=True)
-    PAGINA_APOSTAS = st.Page(pagina_apostas, title="Minhas apostas", icon=":material/receipt_long:", url_path="apostas")
-    PAGINA_CONFIGURAR = st.Page(pagina_configurar, title="Configurar jogos", icon=":material/tune:", url_path="configurar")
-    PAGINA_GERAR = st.Page(pagina_gerar, title="Gerar jogos", icon=":material/casino:", url_path="gerar")
-    paginas = [
-        PAGINA_SUGERIR,
-        PAGINA_CONFIGURAR,
-        PAGINA_GERAR,
-        PAGINA_APOSTAS,
-        st.Page(pagina_sorteios, title="Sorteios", icon=":material/table_rows:", url_path="sorteios"),
-        st.Page(pagina_teste, title="Testar o método", icon=":material/science:", url_path="teste"),
-        st.Page(pagina_conta, title="Minha conta", icon=":material/person:", url_path="conta"),
-    ]
+    pagina = lambda funcao, titulo, icone, caminho, **kw: st.Page(funcao, title=titulo, icon=f":material/{icone}:", url_path=caminho, **kw)
+    PAGINA_SUGERIR = pagina(pagina_sugerir, "Sugerir divisão", "lightbulb", "sugerir")
+    PAGINA_CONFIGURAR = pagina(pagina_configurar, "Configurar jogos", "tune", "configurar")
+    PAGINA_GERAR = pagina(pagina_gerar, "Gerar jogos", "casino", "gerar")
+    PAGINA_APOSTAS = pagina(pagina_apostas, "Minhas apostas", "receipt_long", "apostas")
+    PAGINA_CONFERIR = pagina(pagina_conferir, "Conferir um jogo", "fact_check", "conferir")
+    PAGINA_MODELO = pagina(pagina_modelo, "Entenda o modelo", "neurology", "modelo")
+    paginas = {
+        "": [pagina(pagina_inicio, "Início", "home", "inicio", default=True)],
+        "Apostar": [PAGINA_SUGERIR, PAGINA_CONFIGURAR, PAGINA_GERAR, PAGINA_APOSTAS],
+        "Consultar": [PAGINA_CONFERIR, PAGINA_MODELO, pagina(pagina_sorteios, "Sorteios", "table_rows", "sorteios")],
+    }
     if st.session_state["conta"]["admin"]:
-        paginas.append(st.Page(pagina_usuarios, title="Usuários", icon=":material/group:", url_path="usuarios"))
-    pagina = st.navigation(paginas)
-    with st.sidebar:
-        st.caption(f"Conectado como {st.session_state['conta']['usuario']}")
-        if st.button("Sair", icon=":material/logout:", width="stretch"):
-            sair()
-    pagina.run()
+        paginas["Administrar"] = [pagina(pagina_usuarios, "Usuários", "group", "usuarios")]
+    atual = st.navigation(paginas)
+    menu_do_usuario()
+    atual.run()

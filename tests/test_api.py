@@ -28,7 +28,7 @@ def logado(http):
 def test_tudo_exige_login(http):
     abertas = {"/saude", "/auth/token"}
     rotas = [(m, p) for p, ms in http.get("/openapi.json").json()["paths"].items() for m in ms if p not in abertas]
-    assert len(rotas) == 20
+    assert len(rotas) == 27
     for metodo, caminho in rotas:
         assert http.request(metodo, caminho.replace("{id}", "1")).status_code == 401, (metodo, caminho)
         assert http.request(metodo, caminho.replace("{id}", "1"), headers={"Authorization": "Bearer falso"}).status_code == 401
@@ -71,9 +71,10 @@ def test_pedidos_invalidos(logado):
 def _planilha(linhas) -> bytes:
     livro = Workbook()
     f = livro.active
-    f.append(["Concurso", "Data do Sorteio", *[f"Bola{i}" for i in range(1, 7)], "Ganhadores 4 acertos", "Rateio 4 acertos", "Ganhadores 5 acertos", "Rateio 5 acertos", "Arrecadação Total"])
+    f.append(["Concurso", "Data do Sorteio", *[f"Bola{i}" for i in range(1, 7)], "Ganhadores 4 acertos", "Rateio 4 acertos", "Ganhadores 5 acertos", "Rateio 5 acertos", "Arrecadação Total",
+              "Ganhadores 6 acertos", "Rateio 6 acertos", "Acumulado 6 acertos", "Estimativa prêmio"])
     for x in linhas:
-        f.append([x["concurso"], x["data"], *[x[f"b{i}"] for i in range(1, 7)], x["ganhadores4"], f"R${x['rateio4']:.2f}".replace(".", ","), x["ganhadores5"], x["rateio5"], x["arrecadacao"]])
+        f.append([x["concurso"], x["data"], *[x[f"b{i}"] for i in range(1, 7)], x["ganhadores4"], f"R${x['rateio4']:.2f}".replace(".", ","), x["ganhadores5"], x["rateio5"], x["arrecadacao"], x["ganhadores6"], x["rateio6"], x["acumulado6"], x["estimativa"]])
     b = io.BytesIO()
     livro.save(b)
     return b.getvalue()
@@ -91,6 +92,65 @@ def test_atualizar_sorteios(logado):
     assert envia(_planilha(linhas + [novo])).json()["total"] == n + 1
     r = logado.post("/apostas", json={"config": {"jogos_de_7": 1}})
     assert r.json()["resumo"]["ultimo_concurso"] == n + 1
+
+
+def test_opiniao_do_modelo(logado, pessoa):
+    a = logado.post("/apostas", json={"config": {"jogos_de_6": 3, "jogos_de_7": 2, "jogos_de_9": 1}}).json()
+    r = logado.get(f"/apostas/{a['id']}/opiniao").json()
+    assert r["concurso"] == "comum" and len(r["jogos"]) == 6
+    assert all(0 <= o["menos_gente_quadra"] <= 1 and 0 <= o["melhor_que"] <= 1 for o in r["jogos"])
+    media = lambda c: sum(o[c] for o in r["jogos"]) / 6
+    assert media("melhor_que") > 0.6 and media("premio_quadra") > r["ao_acaso"]["premio_quadra"]  # o gerador já busca jogos pouco apostados
+    assert logado.get(f"/apostas/{a['id']}/opiniao").json() == r  # a mesma pergunta tem sempre a mesma resposta
+    v = logado.get(f"/apostas/{a['id']}/opiniao", params={"concurso": "virada"}).json()
+    assert v["ao_acaso"]["premio_quadra"] < r["ao_acaso"]["premio_quadra"]
+    assert logado.get(f"/apostas/{a['id']}/opiniao", params={"concurso": "quina"}).status_code == 422
+    assert pessoa.get(f"/apostas/{a['id']}/opiniao").status_code == 404
+
+
+def test_conferir_jogo(logado):
+    confere = lambda d, **p: logado.post("/jogos/conferencia", json={"dezenas": d, **p})
+    r = confere([57, 51, 43, 33, 30, 28]).json()  # o resultado do concurso 3099
+    ganho = next(p for p in r["premiados"] if p["concurso"] == 3099)
+    x = ler_csv(CSV)[3098]
+    assert r["faixas"][0]["vezes"] == 1 and ganho["acertos"] == 6 and ganho["premio"] == pytest.approx(x["rateio6"] / 2)  # dividiria com quem ganhou
+    assert "bloquear_senas_e_quinas" in r["reprovado_em"] and r["preco"] == 6
+    datas = confere([5, 7, 10, 12, 13, 17]).json()
+    assert datas["opiniao"]["melhor_que"] < 0.05 and "usar_ate_31" in datas["reprovado_em"] and datas["faixas"][2]["esperado"] == pytest.approx(1.33, abs=0.02)
+    grande = confere(list(range(1, 61, 3)), concurso="virada").json()
+    assert len(grande["dezenas"]) == 20 and grande["preco"] == 38760 * 6
+    for errado, trecho in (([1, 2, 3, 4, 5], "6 a 20"), ([1, 2, 3, 4, 5, 5], "repetida"), ([1, 2, 3, 4, 5, 61], "01 a 60")):
+        e = confere(errado)
+        assert e.status_code == 422 and trecho in e.text
+
+
+def test_link_do_documento(logado, pessoa):
+    assert pessoa.get("/modelo").json()["documento"] == ""
+    link = {"endereco": "https://github.com/alguem/repo/blob/main/doc.pdf"}
+    assert pessoa.put("/modelo/documento", json=link).status_code == 403
+    assert logado.put("/modelo/documento", json={"endereco": "javascript:alert(1)"}).status_code == 422
+    assert logado.put("/modelo/documento", json=link).status_code == 200 and pessoa.get("/modelo").json()["documento"] == link["endereco"]
+    logado.put("/modelo/documento", json={"endereco": ""})
+    assert pessoa.get("/modelo").json()["documento"] == ""
+
+
+def test_versoes_do_modelo(logado, pessoa):
+    r = pessoa.get("/modelo").json()
+    assert r["id"] == 0 and r["ultimo_concurso"] == 3099 and r["estudo"]["algoritmos"][0]["algoritmo"] == "Regressão logística"
+    assert pessoa.get("/modelo/versoes").status_code == pessoa.post("/modelo/versoes").status_code == pessoa.put("/modelo/versoes/0").status_code == 403
+    base = logado.get("/sorteios").json()["total"]
+    if base == 3099:
+        assert logado.post("/modelo/versoes").status_code == 409  # nada de novo para aprender
+        linhas = ler_csv(CSV)
+        logado.put("/sorteios", files={"planilha": ("x.xlsx", _planilha([*linhas, {**linhas[-1], "concurso": 3100, "data": "31/12/2026"}]))})
+    v = logado.post("/modelo/versoes").json()
+    assert v["ativo"] is False and v["ultimo_concurso"] == 3100 and v["avaliacao"]["no_teste"]["quadra"]["auc"] > 0.88
+    assert logado.get("/modelo").json()["id"] == 0  # treinar não troca a versão em uso
+    assert logado.put(f"/modelo/versoes/{v['id']}").json()["ativo"] is True and pessoa.get("/modelo").json()["id"] == v["id"]
+    assert [x["ativo"] for x in logado.get("/modelo/versoes").json()] == [True, False]
+    assert logado.put("/modelo/versoes/999").status_code == 404
+    logado.put("/modelo/versoes/0")
+    assert pessoa.get("/modelo").json()["id"] == 0
 
 
 def test_teste_honesto(logado):
@@ -113,10 +173,10 @@ def test_configuracao_salva_vale_para_gerar(logado):
 
 def test_previa(logado):
     taxa = lambda **c: logado.post("/configuracao/previa", json=c).json()["aprovacao"]["7"]
-    desligados = dict(usar_popularidade=False, bloquear_senas_e_quinas=False, bloquear_pa_pg=False, usar_seguidos=False, usar_ate_31=False, usar_soma=False, usar_pares=False, usar_linhas_colunas=False)
+    desligados = dict(usar_popularidade=False, bloquear_senas_e_quinas=False, bloquear_pa_pg=False, usar_seguidos=False, usar_ate_31=False, usar_soma=False, usar_pares=False, usar_linhas_colunas=False, usar_agrupamentos=False)
     assert taxa(**desligados) == 1
     assert 0 < taxa() < taxa(usar_popularidade=False) < 1
-    for nome in ("usar_seguidos", "usar_ate_31", "usar_soma", "usar_pares", "usar_linhas_colunas", "bloquear_senas_e_quinas"):
+    for nome in ("usar_seguidos", "usar_ate_31", "usar_soma", "usar_pares", "usar_linhas_colunas", "usar_agrupamentos", "bloquear_senas_e_quinas"):
         assert taxa(**{**desligados, nome: True}) < 1, nome
     assert taxa(soma_maxima=120) == 0
 
@@ -256,10 +316,14 @@ def test_migra_banco_do_login_unico(tmp_path, monkeypatch):
         c.executescript("""
             create table apostas (id integer primary key, nome varchar(80) not null, observacao text not null, registrada boolean not null, config json not null,
                                   jogos json not null, resumo json not null, criado_em datetime not null, atualizado_em datetime not null);
+            create table sorteios (concurso integer primary key, data varchar(10) not null, b1 int not null, b2 int not null, b3 int not null, b4 int not null, b5 int not null, b6 int not null,
+                                  ganhadores4 int not null, rateio4 float not null, ganhadores5 int not null, rateio5 float not null, arrecadacao float not null);
             create table preferencias (id integer primary key, config json not null, atualizado_em datetime not null);
             insert into apostas values (7, 'antiga', '', 0, '{}', '[[1,2,3,4,5,6]]', '{}', '2026-12-23 10:00:00', '2026-12-23 11:00:00');
             insert into preferencias values (1, '{"jogos_de_7": 9}', '2026-12-23 10:00:00');
         """)
+        antigas = ["concurso", "data", "b1", "b2", "b3", "b4", "b5", "b6", "ganhadores4", "rateio4", "ganhadores5", "rateio5", "arrecadacao"]
+        c.executemany(f"insert into sorteios values ({', '.join(':' + k for k in antigas)})", ler_csv(CSV))
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{arquivo}")
     for _ in range(2):  # abrir de novo não muda nada
         monkeypatch.setattr(banco, "_motor", None)
@@ -268,4 +332,6 @@ def test_migra_banco_do_login_unico(tmp_path, monkeypatch):
         a = h.get("/apostas").json()
         assert [x["nome"] for x in a] == ["antiga"] and a[0]["atualizado_em"].startswith("2026-12-23T11:00")
         assert h.get("/configuracao").json()["jogos_de_7"] == 9 and len(h.get("/usuarios").json()) == 1
+        assert h.get("/configuracao").json()["usar_agrupamentos"] is True  # filtro novo vale para configurações antigas
+        assert h.get("/apostas/7/opiniao").json()["jogos"][0]["menos_gente_quadra"] < 0.5  # as colunas novas foram preenchidas
     banco.esquecer_base()

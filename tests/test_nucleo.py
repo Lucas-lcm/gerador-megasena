@@ -4,10 +4,11 @@ import numpy as np
 import pytest
 
 from api.banco import CSV
-from nucleo import ErroGerador
+from nucleo import ErroGerador, modelo
 from nucleo.config import Config
 from nucleo.gerador import PROGRESSOES, Regras, gerar, iguais
 from nucleo.popularidade import popularidade
+from nucleo.recomendacao import premios_estimados
 from nucleo.sorteios import ler_csv, mascaras, montar_base, validar
 
 
@@ -35,6 +36,8 @@ def test_jogos_respeitam_as_regras(base, quantos):
         assert not any({x, x + 1, x + 2, x + 3} <= d for x in j)
         assert max(sum((x - 1) // 10 == i for x in j) for i in range(6)) <= c.maximo_por_linha
         assert max(sum((x - 1) % 10 == i for x in j) for i in range(10)) <= c.maximo_por_coluna
+        linhas = [{a, a + 2} for b in range(1, 61, 4) for a in (b, b + 1)]  # 01-03, 02-04, 05-07, 06-08...
+        assert len(linhas) == 30 and not any(p <= d for p in [*linhas, *({x, 61 - x} for x in range(1, 31))])
 
 
 def test_semente_repete_o_resultado(base):
@@ -51,6 +54,33 @@ def test_popularidade(base):
     # valores conferidos com a versão em PHP
     assert np.argsort(p[1:])[:3].tolist() == [39, 49, 40]
     assert set(np.argsort(p)[-2:].tolist()) == {5, 13}
+
+
+def test_premio_estimado_segue_a_regra_atual(base):
+    comum = premios_estimados(base, "comum")
+    assert 600 < comum.quadra < 660  # a mediana dos últimos 100, usada antes, dava R$ 832
+    antes, depois = premios_estimados(base.ate(3072), "comum").quadra, premios_estimados(base.ate(3073), "comum").quadra
+    assert abs(depois / antes - 4.379 / 6.568) < 0.03  # percebe a mudança de regra já no primeiro concurso
+    assert premios_estimados(base, "virada").quadra == pytest.approx(216.76 * 41.68 / 43.79)
+
+
+def test_modelo_original_e_o_que_o_codigo_treina(base):
+    novo, guardado = modelo.treinar(base), modelo.original()
+    for parte in ("no_treino", "no_teste"):
+        for faixa in modelo.FAIXAS:
+            assert novo["avaliacao"][parte][faixa]["auc"] == pytest.approx(guardado["avaliacao"][parte][faixa]["auc"], abs=1e-4)
+    assert novo["pesos"]["quadra"]["pesos"] == pytest.approx(guardado["pesos"]["quadra"]["pesos"], abs=1e-3)
+    assert guardado["avaliacao"]["no_teste"]["quadra"]["auc"] == pytest.approx(0.9122, abs=1e-4)  # o mesmo número do estudo
+
+
+def test_opiniao_separa_jogo_popular_de_impopular(base):
+    datas, altas = [5, 7, 10, 12, 13, 17], [30, 40, 41, 50, 52, 59]
+    for concurso in ("comum", "virada"):
+        r = modelo.opinar(modelo.original(), base, [datas, altas, [5, 7, 10, 12, 13, 17, 25, 28]], concurso)
+        a, b, c = r["jogos"]
+        assert a["menos_gente_quadra"] < 0.1 < 0.9 < b["menos_gente_quadra"] and a["melhor_que"] < 0.05 and b["melhor_que"] > 0.95
+        assert a["ganhadores_quadra"] > r["ao_acaso"]["ganhadores_quadra"] > b["ganhadores_quadra"] and a["premio_quina"] < b["premio_quina"]
+        assert c["menos_gente_quadra"] < 0.3
 
 
 def test_quantidade_de_progressoes():

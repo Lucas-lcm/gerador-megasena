@@ -4,31 +4,33 @@ Sozinha:       uvicorn api.main:api
 Com o front:   streamlit run app.py   (a API responde em /api)
 """
 
+import json
 import logging
 import threading
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from nucleo import ErroGerador
+from nucleo import ErroGerador, modelo
 from nucleo.avaliacao import avaliar
+from nucleo.conferencia import conferir
 from nucleo.config import Config
 from nucleo.gerador import gerar, previa
 from nucleo.recomendacao import recomendar
 from nucleo.sorteios import ler_planilha
 
 from . import banco
-from .ajustes import AjusteAusente
-from .banco import Aposta, Preferencia, Sorteio, Usuario
-from .esquemas import (ApostaCompleta, ApostaResumida, Conta, EdicaoAposta, EdicaoUsuario, NovaAposta, NovaSenha, NovoUsuario, PedidoRecomendacao, PedidoTeste, Previa,
-                       Recomendacao, Sorteios, Token, UsuarioComSenha, UsuarioSaida)
+from .ajustes import RAIZ, AjusteAusente, ajuste
+from .banco import Aposta, ModeloTreinado, Opcao, Preferencia, Sorteio, Usuario
+from .esquemas import (ApostaCompleta, ApostaResumida, Conferencia, Conta, EdicaoAposta, EdicaoUsuario, EnderecoDocumento, JogoParaConferir, NovaAposta, NovaSenha, NovoUsuario, Opiniao, PedidoRecomendacao, PedidoTeste,
+                       Previa, Recomendacao, SituacaoModelo, Sorteios, Token, UsuarioComSenha, UsuarioSaida, VersaoModelo)
 from .seguranca import administrador, conta_atual, criar_hash, criar_token, entrar, senha_confere, senha_temporaria, usuario_atual
 
 LIMITE_PLANILHA = 10 * 1024 * 1024
@@ -36,7 +38,7 @@ Banco = Annotated[Session, Depends(banco.sessao)]
 Eu = Annotated[Usuario, Depends(usuario_atual)]
 _calculo = threading.Lock()  # um cálculo pesado por vez: o servidor gratuito tem pouca memória
 
-api = FastAPI(title="Gerador de jogos da Mega-Sena", version="2.0.0")
+api = FastAPI(title="Gerador de jogos da Mega-Sena", version="2.2.0")
 privado = APIRouter(dependencies=[Depends(usuario_atual)])
 so_admin = APIRouter(dependencies=[Depends(administrador)])
 
@@ -242,6 +244,101 @@ def editar(id: int, dados: EdicaoAposta, s: Banco, eu: Eu):
 def apagar(id: int, s: Banco, eu: Eu):
     s.delete(_buscar(s, id, eu))
     s.commit()
+
+
+def _versao(id: int, ativo: bool, dados: dict) -> dict:
+    return {"id": id, "ativo": ativo, **{c: dados[c] for c in ("criado_em", "ultimo_concurso", "concursos", "avaliacao")}}
+
+
+def _modelo_em_uso(s: Session) -> tuple[int, dict]:
+    m = s.scalar(select(ModeloTreinado).where(ModeloTreinado.ativo))
+    return (m.id, m.dados) if m else (0, modelo.original())
+
+
+@privado.get("/apostas/{id}/opiniao", response_model=Opiniao, tags=["modelo"])
+def opiniao(id: int, s: Banco, eu: Eu, concurso: Literal["virada", "comum"] = "comum"):
+    """O que o modelo acha de cada jogo da aposta. Não muda nem salva nada."""
+    jogos, base, (_, em_uso) = _buscar(s, id, eu).jogos, banco.base_atual(s), _modelo_em_uso(s)
+    s.commit()
+    with _calculo:
+        return modelo.opinar(em_uso, base, jogos, concurso)
+
+
+@privado.post("/jogos/conferencia", response_model=Conferencia, tags=["jogos"])
+def conferir_jogo(pedido: JogoParaConferir, s: Banco, eu: Eu):
+    """Como um jogo qualquer teria ido nos concursos passados e o que o modelo acha dele. Não salva nada."""
+    base, config, (_, em_uso) = banco.base_atual(s), _config_salva(s, eu), _modelo_em_uso(s)
+    s.commit()
+    with _calculo:
+        r = modelo.opinar(em_uso, base, [pedido.dezenas], pedido.concurso)
+        return {**conferir(pedido.dezenas, config, base), "opiniao": r["jogos"][0], "ao_acaso": r["ao_acaso"]}
+
+
+def _documento(s: Session) -> str:
+    o = s.get(Opcao, "documento_modelo")
+    return o.valor if o else ajuste("DOCUMENTO_MODELO", "")
+
+
+@so_admin.put("/modelo/documento", response_model=EnderecoDocumento, tags=["modelo"])
+def definir_documento(dados: EnderecoDocumento, s: Banco):
+    """Guarda o endereço do PDF com a comparação dos modelos."""
+    s.merge(Opcao(chave="documento_modelo", valor=dados.endereco))
+    s.commit()
+    return dados
+
+
+_acompanhado: dict[tuple, dict | None] = {}
+
+
+@privado.get("/modelo", response_model=SituacaoModelo, tags=["modelo"])
+def ver_modelo(s: Banco):
+    """Qual modelo está em uso, como foi nos testes e por que foi escolhido."""
+    base, (id, em_uso), documento = banco.base_atual(s), _modelo_em_uso(s), _documento(s)
+    s.commit()
+    chave = (em_uso["criado_em"], base.ultimo_concurso)
+    if chave not in _acompanhado:
+        with _calculo:
+            novos = modelo.acompanhar(em_uso, base)
+        _acompanhado.clear()
+        _acompanhado[chave] = novos
+    return {**_versao(id, True, em_uso), "base_ate": base.ultimo_concurso, "concursos_novos": _acompanhado.get(chave), "documento": documento,
+            "estudo": json.loads((RAIZ / "dados" / "estudo.json").read_text(encoding="utf-8"))}
+
+
+@so_admin.get("/modelo/versoes", response_model=list[VersaoModelo], tags=["modelo"])
+def listar_versoes(s: Banco):
+    em_uso, _ = _modelo_em_uso(s)
+    treinadas = [_versao(m.id, m.ativo, m.dados) for m in s.scalars(select(ModeloTreinado).order_by(ModeloTreinado.id.desc()))]
+    return [*treinadas, _versao(0, em_uso == 0, modelo.original())]
+
+
+@so_admin.post("/modelo/versoes", response_model=VersaoModelo, status_code=201, tags=["modelo"])
+def treinar_modelo(s: Banco):
+    """Treina uma versão com a base atual. Ela só passa a valer quando um administrador a ativa."""
+    base = banco.base_atual(s)
+    treinados = [modelo.original()["ultimo_concurso"], *(m.dados["ultimo_concurso"] for m in s.scalars(select(ModeloTreinado)))]
+    s.commit()
+    if base.ultimo_concurso in treinados:
+        raise HTTPException(409, f"Já existe uma versão treinada até o concurso {base.ultimo_concurso}. Atualize os sorteios antes de treinar outra.")
+    with _calculo:
+        dados = modelo.treinar(base)
+    m = ModeloTreinado(ativo=False, dados=dados)
+    s.add(m)
+    s.commit()
+    return _versao(m.id, False, dados)
+
+
+@so_admin.put("/modelo/versoes/{id}", response_model=VersaoModelo, tags=["modelo"])
+def ativar_versao(id: int, s: Banco):
+    """Escolhe a versão em uso. O id 0 volta ao modelo que veio com o app."""
+    m = s.get(ModeloTreinado, id) if id else None
+    if id and m is None:
+        raise HTTPException(404, "Versão não encontrada.")
+    s.execute(update(ModeloTreinado).values(ativo=False))
+    if m:
+        m.ativo = True
+    s.commit()
+    return _versao(id, True, m.dados if m else modelo.original())
 
 
 def _sorteios(s: Session, limite: int) -> dict:
