@@ -1,0 +1,173 @@
+{
+ "alvos": 10,
+ "algoritmos": [
+  {
+   "algoritmo": "Regressão logística",
+   "quadra": {
+    "treino": 0.935,
+    "teste": 0.912
+   },
+   "quina": {
+    "treino": 0.886,
+    "teste": 0.84
+   },
+   "posicao_media": 4.3,
+   "lugar": 1,
+   "vezes_no_podio": 0.73
+  },
+  {
+   "algoritmo": "Regressão linear",
+   "quadra": {
+    "treino": 0.934,
+    "teste": 0.906
+   },
+   "quina": {
+    "treino": 0.886,
+    "teste": 0.833
+   },
+   "posicao_media": 4.8,
+   "lugar": 2,
+   "vezes_no_podio": 0.36
+  },
+  {
+   "algoritmo": "TabM",
+   "quadra": {
+    "treino": 0.965,
+    "teste": 0.914
+   },
+   "quina": {
+    "treino": 0.987,
+    "teste": 0.85
+   },
+   "posicao_media": 4.9,
+   "lugar": 3,
+   "vezes_no_podio": 0.56
+  },
+  {
+   "algoritmo": "CatBoost",
+   "quadra": {
+    "treino": 0.977,
+    "teste": 0.911
+   },
+   "quina": {
+    "treino": 0.959,
+    "teste": 0.829
+   },
+   "posicao_media": 5.3,
+   "lugar": 4,
+   "vezes_no_podio": 0.4
+  },
+  {
+   "algoritmo": "LightGBM",
+   "quadra": {
+    "treino": 0.985,
+    "teste": 0.91
+   },
+   "quina": {
+    "treino": 0.978,
+    "teste": 0.835
+   },
+   "posicao_media": 5.4,
+   "lugar": 5,
+   "vezes_no_podio": 0.44
+  },
+  {
+   "algoritmo": "SVM (RBF)",
+   "quadra": {
+    "treino": 0.982,
+    "teste": 0.916
+   },
+   "quina": {
+    "treino": 0.964,
+    "teste": 0.849
+   },
+   "posicao_media": 5.5,
+   "lugar": 6,
+   "vezes_no_podio": 0.37
+  },
+  {
+   "algoritmo": "XGBoost",
+   "quadra": {
+    "treino": 0.981,
+    "teste": 0.91
+   },
+   "quina": {
+    "treino": 0.975,
+    "teste": 0.826
+   },
+   "posicao_media": 6.3,
+   "lugar": 7,
+   "vezes_no_podio": 0.13
+  },
+  {
+   "algoritmo": "RealMLP",
+   "quadra": {
+    "treino": 0.994,
+    "teste": 0.904
+   },
+   "quina": {
+    "treino": 0.886,
+    "teste": 0.832
+   },
+   "posicao_media": 7.4,
+   "lugar": 8,
+   "vezes_no_podio": 0.01
+  },
+  {
+   "algoritmo": "Random Forest",
+   "quadra": {
+    "treino": 0.99,
+    "teste": 0.877
+   },
+   "quina": {
+    "treino": 0.99,
+    "teste": 0.797
+   },
+   "posicao_media": 7.5,
+   "lugar": 9,
+   "vezes_no_podio": 0.0
+  },
+  {
+   "algoritmo": "Gradient Boosting",
+   "quadra": {
+    "treino": 0.945,
+    "teste": 0.904
+   },
+   "quina": {
+    "treino": 0.918,
+    "teste": 0.825
+   },
+   "posicao_media": 7.6,
+   "lugar": 10,
+   "vezes_no_podio": 0.01
+  },
+  {
+   "algoritmo": "Rede neural (MLP)",
+   "quadra": {
+    "treino": 0.952,
+    "teste": 0.904
+   },
+   "quina": {
+    "treino": 0.848,
+    "teste": 0.772
+   },
+   "posicao_media": 9.1,
+   "lugar": 11,
+   "vezes_no_podio": 0.0
+  },
+  {
+   "algoritmo": "Árvore de decisão",
+   "quadra": {
+    "treino": 0.801,
+    "teste": 0.799
+   },
+   "quina": {
+    "treino": 0.761,
+    "teste": 0.708
+   },
+   "posicao_media": 9.8,
+   "lugar": 12,
+   "vezes_no_podio": 0.0
+  }
+ ]
+}
