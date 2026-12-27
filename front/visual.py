@@ -12,7 +12,9 @@ CSS = """
 [data-testid="stSidebar"][aria-expanded="true"] ~ * [data-testid="stHeader"]::before { left: 1.5rem; }
 [data-testid="stMainBlockContainer"] { padding-top: 5.5rem; }
 [data-testid="stHeading"] h1 { color: #0056A4 !important; }
-.st-key-menu_usuario { position: fixed; top: .65rem; right: 3.75rem; width: auto !important; z-index: 1000000; }
+[data-testid="stToolbarActionButtonIcon"] { filter: brightness(0) invert(1); }
+/* na nuvem, o Streamlit põe Share, estrela, lápis e outros à direita: o menu fica antes deles */
+.st-key-menu_usuario { position: fixed; top: .65rem; right: 13rem; width: auto !important; z-index: 1000000; }
 .st-key-menu_usuario button { background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.55); color: #fff; min-height: 2.3rem; padding: 0 .8rem; }
 .st-key-menu_usuario button:hover, .st-key-menu_usuario button:focus { background: rgba(255,255,255,.28); color: #fff; border-color: #fff; }
 .st-key-menu_usuario button p { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -24,7 +26,7 @@ CSS = """
 .lista th { position: sticky; top: 0; background: #EEF4FA; text-align: left; font-size: .85rem; padding: .5rem .75rem; z-index: 1; }
 .lista td { padding: .3rem .75rem; border: 0; border-top: 1px solid #E7EEF5; white-space: nowrap; font-size: .92rem; }
 .lista td.bolas { white-space: normal; }
-@media (max-width: 640px) { [data-testid="stHeader"]::before { font-size: .95rem; left: 3.3rem; } .st-key-menu_usuario { right: 3rem; } .st-key-menu_usuario button p { max-width: 4.5rem; } }
+@media (max-width: 640px) { [data-testid="stHeader"]::before { font-size: .95rem; left: 3.3rem; } .st-key-menu_usuario button p { max-width: 4rem; } .stApp:has(.st-key-menu_usuario) [data-testid="stHeader"]::before { content: none; } }
 </style>
 """
 
